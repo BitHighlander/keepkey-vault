@@ -42,7 +42,7 @@ include .env
 export ELECTROBUN_DEVELOPER_ID ELECTROBUN_TEAMID ELECTROBUN_APPLEID ELECTROBUN_APPLEIDPASS
 endif
 
-.PHONY: test-emu-device-state-7142 FORCE electrobun-devkit electrobun-macos-helpers release-devkit-guard verify-bundle release-sums monero-cli monero-emulator monero-emulator-signing monero-adapter firmware-token-table-717 clearsign-worker-test sync-asset-data clearsign-worker-rehearsal-guard clearsign-worker-rehearsal-deploy install dev dev-hmr build build-stable build-canary build-signed dmg clean help vault sign-check notary-check verify verify-entitlements publish release upload-dmg upload-all-dmgs sign-release sign-release-intel verify-arch audit-macos-bundle submodules modules-install modules-build device-protocol-build modules-clean audit build-zcash-cli build-zcash-cli-debug build-zcash-cli-intel test test-unit test-solana test-rest test-sign-gating test-zcash-cli test-emu test-emu-erc7730 test-emu-erc7730-717 test-emu-solana-lut test-emu-erc7730-typed test-emu-pin build-intel build-signed-intel preflight build-emulator build-emulator-windows build-emulator-macos-release build-emulator-release clean-emulator test-emu-python i18n-extract i18n-sync i18n-baseline test-i18n test-monero test-monero-stream typecheck
+.PHONY: test-emu-device-state-7142 FORCE electrobun-devkit electrobun-macos-helpers release-devkit-guard verify-bundle release-sums monero-cli monero-emulator monero-emulator-signing monero-adapter firmware-token-table-717 clearsign-worker-test sync-asset-data clearsign-worker-rehearsal-guard clearsign-worker-rehearsal-deploy install dev dev-hmr build build-stable build-canary build-signed dmg clean help vault sign-check notary-check verify verify-entitlements publish release upload-dmg upload-all-dmgs sign-release sign-release-intel verify-arch audit-macos-bundle submodules modules-install modules-build device-protocol-build modules-clean audit build-zcash-cli build-zcash-cli-debug build-zcash-cli-intel test test-unit test-solana test-rest test-sign-gating test-zcash-cli test-emu test-emu-erc7730 test-emu-erc7730-717 test-emu-solana-lut test-emu-erc7730-typed test-emu-pin test-emu-swarm build-intel build-signed-intel preflight build-emulator build-emulator-windows build-emulator-macos-release build-emulator-release clean-emulator test-emu-python i18n-extract i18n-sync i18n-baseline test-i18n test-monero test-monero-stream typecheck
 
 # --- Submodules (auto-init on fresh worktrees/clones) ---
 
@@ -687,6 +687,9 @@ test-unit: test-solana-v1
 	cd $(PROJECT_DIR) && bun test __tests__/swap-dialog-preflight.test.ts __tests__/asset-picker-stable.test.ts __tests__/bsc-known-asset.test.ts __tests__/asset-icon-round.test.ts __tests__/picker-row-subtitle.test.ts __tests__/token-rename-visibility.test.ts __tests__/asset-header-fiat.test.ts
 	cd $(PROJECT_DIR) && bun test __tests__/swap-network-identity.test.ts
 	cd $(PROJECT_DIR) && bun test __tests__/single-instance.test.ts __tests__/emulator-build-unavailable.test.ts __tests__/emulator-session.test.ts __tests__/emulator-selection-ui.test.ts
+	cd $(PROJECT_DIR) && bun test __tests__/emulator-swarm-view.test.ts
+	# own process: mocks the electrobun paths and the swarm's wallet folder
+	cd $(PROJECT_DIR) && bun test __tests__/emulator-swarm-api.test.ts
 	cd modules/hdwallet && bun test packages/hdwallet-keepkey/src/multisig.test.ts packages/hdwallet-keepkey/src/transport-timeout.test.ts
 	$(MAKE) clearsign-worker-test
 	cd $(PROJECT_DIR) && bun test src/mainview/components/ClearSignReportCard.provenance.test.tsx
@@ -796,6 +799,12 @@ test-emu-pin:
 	@test -f "$(KK_EMU_DYLIB)" || (echo "ERROR: set KK_EMU_DYLIB to the libkkemu.dylib under test"; exit 1)
 	cd $(PROJECT_DIR) && KK_EMU_DYLIB="$(KK_EMU_DYLIB)" bun test tests/emulator/12-pin-setup.test.ts
 	cd $(PROJECT_DIR) && KK_EMU_DYLIB="$(KK_EMU_DYLIB)" bun test tests/emulator/13-pin-prompt-traffic.test.ts
+
+# Many emulators at once, then the same over HTTP. Uses the staged firmware unless
+# KK_EMU_DYLIB names another; wallets live in temporary folders.
+test-emu-swarm:
+	cd $(PROJECT_DIR) && KK_EMU_DYLIB="$(KK_EMU_DYLIB)" bun test tests/emulator/19-swarm.test.ts
+	cd $(PROJECT_DIR) && KK_EMU_DYLIB="$(KK_EMU_DYLIB)" bun test tests/emulator/20-swarm-api.test.ts
 
 # Standalone, release-tagged 7.14.2 debug-link executable. Uses fresh temporary flash.
 test-emu-device-state-7142:

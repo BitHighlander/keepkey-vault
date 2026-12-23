@@ -134,6 +134,8 @@ export default {
 			// Release builds preflight this file before Electrobun runs. Keeping the
 			// config conditional preserves emulator-free developer builds on Linux.
 			...emulatorCopy,
+			// One swarm emulator's whole program. Bun runs it as it is (emulator-swarm.ts).
+			"src/bun/emulator-child.ts": "emulator/child.ts",
 			...(includeAlphaEmulator ? {
 				[`emulator-bundle/alpha/${alphaEmulator}`]: `emulator/alpha/${alphaEmulator}`,
 				'_build/_alpha-review/runner.js': 'emulator/alpha/runner.js',

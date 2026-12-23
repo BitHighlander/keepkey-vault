@@ -141,7 +141,8 @@
       "src/bun/swap-decoders.test.ts"
     ],
     "default-off-isolation": [
-      "__tests__/multisig-off-regressions.test.ts"
+      "__tests__/multisig-off-regressions.test.ts",
+      "__tests__/emulator-swarm-api.test.ts"
     ]
   },
   "excluded": "Password manager, Monero, emulator acceptance, enabled multisig, x402, advanced certified signing, Zcash shielded acceptance, live device signing/broadcasts.",

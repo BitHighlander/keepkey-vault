@@ -1805,6 +1805,7 @@ export interface AppSettings {
   zcashPrivacyEnabled: boolean   // read-only capability: auto-ON when firmware >= 7.17.0 and this build includes zcash-cli
   hiveEnabled: boolean           // read-only capability: Hive blockchain — auto-ON when firmware >= 7.15.0
   emulatorEnabled: boolean       // feature flag: macOS emulator surface (default OFF — dev-only)
+  emulatorSwarmEnabled: boolean  // feature flag: many emulators at once, needs the emulator flag (default OFF)
   offlineMode: boolean           // airplane mode: zero outbound network; BTC data ops throw OFFLINE (default OFF)
   btcNodeEnabled: boolean        // self-host: route BTC data to the user's own node instead of Pioneer (default OFF)
   btcNodeType: 'blockbook' | 'core' // self-host node backend type (default blockbook — xpub-native, what Pioneer speaks)

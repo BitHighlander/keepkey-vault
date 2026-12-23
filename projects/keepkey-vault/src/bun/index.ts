@@ -350,6 +350,8 @@ import { preflightNu7DeviceRpc, requiresNu7DeviceRpc, rejectUnsupportedZcashSwee
 import { requireZcashNu7Builder } from './zcash-nu7-binary'
 import { zcashNu7SupportError, ZCASH_NU7_MIN_FIRMWARE } from '../shared/zcash-nu7'
 import { EmulatorTransportDelegate } from './emulator-transport'
+import { killSwarm, stopSwarm, swarmRequest } from './emulator-swarm-api'
+import { EMULATOR_SWARM_SETTING } from '../shared/emulator-swarm'
 import { buildCosmosStakingTx, buildCosmosNameRegTx } from "./txbuilder/cosmos"
 import { readPioneerTokenBalance } from "./txbuilder/evm"
 import { initializeOrchardFromDevice, exportOrchardFvk, scanOrchardNotes, getShieldedBalance, sendShielded, ensureFvkLoaded, displayOrchardAddressOnDevice, setFvkDiskAllowed, rememberedOrchardFvk } from "./txbuilder/zcash-shielded"
@@ -2109,6 +2111,7 @@ function getAppSettings(): import('../shared/types').AppSettings {
 		zcashPrivacyEnabled,
 		hiveEnabled,
 		emulatorEnabled,
+		emulatorSwarmEnabled: emulatorEnabled && getSetting(EMULATOR_SWARM_SETTING) === '1',
 		offlineMode,
 		btcNodeEnabled: getSetting('btc_node_enabled') === '1',
 		btcNodeType: getSetting('btc_node_type') === 'core' ? 'core' : 'blockbook',
@@ -10138,9 +10141,17 @@ const rpc = BrowserView.defineRPC<VaultRPCSchema>({
 				}
 				emulatorEnabled = params.enabled
 				setSetting('emulator_enabled', params.enabled ? '1' : '0')
+				if (!params.enabled) await stopSwarm() // the swarm needs this switch too
 				console.log('[settings] Emulator enabled:', params.enabled)
 				return getAppSettings()
 			},
+			setEmulatorSwarmEnabled: async (params) => {
+				setSetting(EMULATOR_SWARM_SETTING, params.enabled ? '1' : '0')
+				if (!params.enabled) await stopSwarm()
+				console.log('[settings] Emulator swarm enabled:', params.enabled)
+				return getAppSettings()
+			},
+			emulatorSwarm: async ({ what, body }) => swarmRequest(what, body ?? {}),
 			setPreReleaseUpdates: async (params) => {
 				preReleaseUpdates = params.enabled
 				setSetting('pre_release_updates', params.enabled ? '1' : '0')
@@ -13623,6 +13634,7 @@ function cleanupAndQuit() {
 			stopEmulator()
 		}
 	} catch {}
+	try { killSwarm() } catch {}
 	// Disconnect WalletConnect sessions so dApps aren't left in stale state.
 	// Fire-and-forget — relay WebSocket close is best-effort within the 5s force-exit.
 	try { wcManager?.destroy().catch((e: any) => console.warn('[cleanup] WC destroy:', e.message)) } catch {}

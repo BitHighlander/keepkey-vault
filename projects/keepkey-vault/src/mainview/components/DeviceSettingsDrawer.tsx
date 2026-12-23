@@ -17,6 +17,7 @@ import { AUTO_LOCK_CHOICES, DEFAULT_AUTO_LOCK_MS, MONERO_FEATURE } from "../../s
 import { Z } from "../lib/z-index"
 import type { DeviceStateInfo, AppSettings, EmulatorWalletInfo, EmulatorBuildInfo, EmulatorNextBuild } from "../../shared/types"
 import { isBitcoinOnlyVariant } from "../../shared/flags"
+import { EmulatorSwarm } from "./EmulatorSwarm"
 import { SelfHostNodePanel } from "./SelfHostNodePanel"
 import { MoneroNodePanel } from './MoneroNodePanel'
 import { moneroNodeError, moneroToggleError } from "../lib/monero-toggle-error"
@@ -191,7 +192,7 @@ export function DeviceSettingsDrawer({ open, onClose, deviceState, onCheckForUpd
 	const [togglingPolicy, setTogglingPolicy] = useState("")
 	const [browserPromptStatus, setBrowserPromptStatus] = useState("")
 	const settingsRevision = useRef(0)
-	const [appSettings, commitAppSettings] = useState<AppSettings>({ restApiEnabled: false, pioneerApiBase: '', pioneerServers: [], activePioneerServer: '', fiatCurrency: 'USD', numberLocale: 'en-US', walletConnectEnabled: true, btcMultisigEnabled: false, zcashPrivacyEnabled: false, moneroEnabled: false, moneroDaemonUrl: "http://127.0.0.1:18081", moneroNodeMode: "local", moneroRestoreHeight: 0, hiveEnabled: false, emulatorEnabled: false, offlineMode: false, btcNodeEnabled: false, btcNodeType: 'blockbook', btcNodeUrl: '', btcOnboardingShown: false, preReleaseUpdates: false, alphaFirmware: false, addressBookClearsignEnabled: false, privateModeEnabled: false, passphraseIntroShown: false, evmSimulationRpcUrls: {}, disabledNetworks: [], networksChosen: false })
+	const [appSettings, commitAppSettings] = useState<AppSettings>({ restApiEnabled: false, pioneerApiBase: '', pioneerServers: [], activePioneerServer: '', fiatCurrency: 'USD', numberLocale: 'en-US', walletConnectEnabled: true, btcMultisigEnabled: false, zcashPrivacyEnabled: false, moneroEnabled: false, moneroDaemonUrl: "http://127.0.0.1:18081", moneroNodeMode: "local", moneroRestoreHeight: 0, hiveEnabled: false, emulatorEnabled: false, emulatorSwarmEnabled: false, offlineMode: false, btcNodeEnabled: false, btcNodeType: 'blockbook', btcNodeUrl: '', btcOnboardingShown: false, preReleaseUpdates: false, alphaFirmware: false, addressBookClearsignEnabled: false, privateModeEnabled: false, passphraseIntroShown: false, evmSimulationRpcUrls: {}, disabledNetworks: [], networksChosen: false })
 	const setAppSettings = useCallback((settings: SetStateAction<AppSettings>) => {
 		settingsRevision.current++
 		commitAppSettings(settings)
@@ -397,6 +398,13 @@ export function DeviceSettingsDrawer({ open, onClose, deviceState, onCheckForUpd
 			const result = await rpcRequest<AppSettings>("setEmulatorEnabled", { enabled }, 10000)
 			setAppSettings(result)
 		} catch (e: any) { console.error("setEmulatorEnabled:", e) }
+		setTogglingEmulator(false)
+	}, [])
+	const [swarmOpen, setSwarmOpen] = useState(false)
+	const toggleSwarm = useCallback(async (enabled: boolean) => {
+		setTogglingEmulator(true)
+		try { setAppSettings(await rpcRequest<AppSettings>("setEmulatorSwarmEnabled", { enabled }, 60000)) }
+		catch (e: any) { console.error("setEmulatorSwarmEnabled:", e) }
 		setTogglingEmulator(false)
 	}, [])
 
@@ -1816,6 +1824,17 @@ export function DeviceSettingsDrawer({ open, onClose, deviceState, onCheckForUpd
 											>{uiText("Get the emulator at keepkey.com/emulator")}</Text>
 										</Flex>
 									)}
+									{appSettings.emulatorEnabled && (
+										<Flex justify="space-between" align="center" gap="4" pl="44px">
+											<Box>
+												<Text fontSize="sm" color="kk.textPrimary" fontWeight="500">{uiText("Emulator swarm")}</Text>
+												<Text fontSize="xs" color="kk.textSecondary" mt="0.5">{uiText("Run many emulators at once, each with its own disposable test wallet. Turning this off stops them all.")}</Text>
+												{appSettings.emulatorSwarmEnabled && <Button size="xs" variant="outline" mt="2" onClick={() => setSwarmOpen(true)}>{uiText("Open emulator swarm")}</Button>}
+											</Box>
+											<Toggle label={uiText("Emulator swarm")} checked={appSettings.emulatorSwarmEnabled} onChange={toggleSwarm} disabled={togglingEmulator} />
+										</Flex>
+									)}
+									{swarmOpen && <EmulatorSwarm onClose={() => setSwarmOpen(false)} />}
 								</VStack>
 							)}
 						</VStack>

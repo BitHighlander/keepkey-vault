@@ -240,7 +240,7 @@ export function getOrCreateKey(): Buffer {
  * Encrypt a flash buffer with AES-256-GCM.
  * Returns: [iv (12) | ciphertext | tag (16)]
  */
-function encrypt(plaintext: Buffer, key: Buffer): Buffer {
+export function encrypt(plaintext: Buffer, key: Buffer): Buffer {
   const iv = Buffer.from(crypto.getRandomValues(new Uint8Array(IV_SIZE)))
   const nodeCrypto = require('crypto')
   const cipherGcm = nodeCrypto.createCipheriv('aes-256-gcm', key, iv)
@@ -257,7 +257,7 @@ function encrypt(plaintext: Buffer, key: Buffer): Buffer {
  * Decrypt an AES-256-GCM blob.
  * Input format: [iv (12) | ciphertext | tag (16)]
  */
-function decrypt(blob: Buffer, key: Buffer): Buffer {
+export function decrypt(blob: Buffer, key: Buffer): Buffer {
   if (blob.length < IV_SIZE + TAG_SIZE) {
     throw new Error('Encrypted blob too short')
   }

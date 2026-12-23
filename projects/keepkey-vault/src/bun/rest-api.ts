@@ -1690,6 +1690,18 @@ export function startRestApi(engine: EngineController, auth: AuthStore, port = 1
         return new Response(null, { status: 204, headers: corsHeaders(req) })
       }
 
+      // Emulator swarm: disposable wallets of its own. It never waits for the connected
+      // KeepKey, and stays out of its audit log (a request may hold a test PIN).
+      if (method === 'POST' && path.startsWith('/emulator/swarm/')) {
+        try { auth.requireAuth(req) } catch (error: any) {
+          return new Response(JSON.stringify({ error: error.message }), { status: error.status ?? 401, headers: { 'Content-Type': 'application/json', ...corsHeaders(req) } })
+        }
+        server.timeout(req, 0) // a call waits for as long as its emulator waits for an answer
+        const { swarmRoute } = await import('./emulator-swarm-api')
+        const { status, body } = await swarmRoute(path.slice('/emulator/swarm/'.length), req)
+        return new Response(body, { status, headers: { 'Content-Type': 'application/json', ...corsHeaders(req) } })
+      }
+
       // ═══════════════════════════════════════════════════════════════
       // WC DAPP REVERSE PROXY — serves external WC dapp as same-origin
       // Avoids WKWebView mixed-content block (https iframe → http://localhost).

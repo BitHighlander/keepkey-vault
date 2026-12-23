@@ -441,6 +441,7 @@ export type VaultRPCSchema = {
       // Zcash + Hive have no setters — derived on device ready in bun/index.ts.
       // Zcash requires firmware >= 7.17.0 and its sidecar; Hive requires >= 7.15.0.
       setEmulatorEnabled: { params: { enabled: boolean }; response: AppSettings }
+      setEmulatorSwarmEnabled: { params: { enabled: boolean }; response: AppSettings }
       setPreReleaseUpdates: { params: { enabled: boolean }; response: AppSettings }
       setAlphaFirmware: { params: { enabled: boolean }; response: AppSettings }
       setAddressBookClearsignEnabled: { params: { enabled: boolean }; response: AppSettings }
@@ -645,6 +646,8 @@ export type VaultRPCSchema = {
       /** Emulator-only: display live recovery words in its window; no words in the RPC reply. */
       emulatorRevealSeed: { params: void; response: { seedDisplayed: true; flashName: string } }
       /** Emulator-only: capture the current OLED frame as a PNG on disk (visual proof for automated test drivers). */
+      // The same requests as POST /emulator/swarm/<what> (emulator-swarm-api.ts).
+      emulatorSwarm: { params: { what: 'list' | 'start' | 'answer' | 'auto-approve' | 'stop' | 'erase'; body?: Record<string, unknown> }; response: unknown }
       emulatorCaptureFrame: { params: { label?: string; dir?: string } | void; response: { path: string } }
 
       // ── WalletConnect (native v2) ────────────────────────────────────
