@@ -1011,5 +1011,18 @@
   "ma5712894": "Chấp thuận trên {{wallet}}",
   "m8f3622d8": "Từ chối trên {{wallet}}",
   "m3521e76a": "Dừng {{wallet}}",
-  "m58f2186e": "Xóa {{wallet}} và cụm từ khôi phục của nó khỏi máy tính này?"
+  "m58f2186e": "Xóa {{wallet}} và cụm từ khôi phục của nó khỏi máy tính này?",
+  "mffe7f382": "Nhập chính mã PIN, không phải vị trí trên bàn phím số.",
+  "meb48974e": "Yêu cầu gần nhất bị từ chối: {{reason}}",
+  "mc9450e48": "Đang chờ",
+  "m8a6979e4": "Đã lưu",
+  "mbca3294": "Sẵn sàng",
+  "m8cdb9a3d": "Đang dừng…",
+  "m213e90fa": "Thử lại",
+  "m8bc9ea57": "Cụm từ khôi phục",
+  "mfb54b6f": "Firmware của trình giả lập",
+  "m343a8cee": "Trình giả lập đi kèm",
+  "m9f9ae65d": "{{version}} · trình giả lập đi kèm",
+  "mc59388d8": "bản dựng {{id}}",
+  "m9099a6e4": "{{what}} chưa được xác minh"
 }

@@ -61,6 +61,7 @@ describe('emulator swarm API', () => {
       expect((await post('start', { seed: 'legal winner thank year wave sausage worth useful legal winner thank yellow' })).data.error).toContain('Pick a seed by name')
       for (const what of ['status', 'call', 'answer', 'auto-approve', 'stop']) expect((await post(what, {})).status).toBe(404)
       expect((await post('wire', { id: 'swarm-1', boot: 1, type: 1, data: 'zz' })).status).toBe(400)
+      for (const params of [undefined, [], [{ value: 'plain text' }], [{ value: '00', iv: 'zz' }]]) expect((await post('call', { id: 'swarm-1', boot: 1, method: 'decryptKeyValue', params })).status).toBe(400)
       expect((await post('erase', { id: 'default' })).status).toBe(404)
     })
     test('stays out of the audit log, which belongs to the KeepKey', async () => {

@@ -1002,5 +1002,19 @@
   "ma5712894": "Approuver sur {{wallet}}",
   "m8f3622d8": "Refuser sur {{wallet}}",
   "m3521e76a": "Arrêter {{wallet}}",
-  "m58f2186e": "Supprimer {{wallet}} et sa phrase de récupération de cet ordinateur ?"
+  "m58f2186e": "Supprimer {{wallet}} et sa phrase de récupération de cet ordinateur ?",
+  "mffe7f382": "Saisissez le code PIN lui-même, pas les positions sur le pavé numérique.",
+  "meb48974e": "Dernière demande refusée : {{reason}}",
+  "mc9450e48": "En attente",
+  "m8a6979e4": "Enregistré",
+  "mbca3294": "Prêt",
+  "m8cdb9a3d": "Arrêt…",
+  "m213e90fa": "Réessayer",
+  "mcb4844e6": "Refuser",
+  "m8bc9ea57": "Phrase de récupération",
+  "mfb54b6f": "Firmware de l’émulateur",
+  "m343a8cee": "Émulateur intégré",
+  "m9f9ae65d": "{{version}} · émulateur intégré",
+  "mc59388d8": "compilation {{id}}",
+  "m9099a6e4": "{{what}} non vérifiée"
 }

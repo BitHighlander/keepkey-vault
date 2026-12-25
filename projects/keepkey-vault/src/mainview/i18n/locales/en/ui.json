@@ -3311,5 +3311,7 @@
   "ma5712894": "Approve on {{wallet}}",
   "m8f3622d8": "Reject on {{wallet}}",
   "m3521e76a": "Stop {{wallet}}",
-  "m58f2186e": "Delete {{wallet}} and its recovery phrase from this computer?"
+  "m58f2186e": "Delete {{wallet}} and its recovery phrase from this computer?",
+  "mffe7f382": "Type the PIN itself, not its places on the pad.",
+  "meb48974e": "Last request refused: {{reason}}"
 }

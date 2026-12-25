@@ -296,6 +296,10 @@ jobs:
         working-directory: projects/keepkey-vault
         run: bun test src/bun/emulator-window-lifecycle.test.ts
 
+      - name: Many emulators at once on the certified emulator
+        if: runner.os == 'macOS'
+        run: make test-emu-swarm KK_EMU_DYLIB="$PWD/projects/keepkey-vault/emulator-bundle/libkkemu.dylib"
+
       - name: Nu7 transparent signing on the certified alpha emulator
         if: runner.os == 'macOS'
         run: make test-emu-zcash-nu7 KK_EMU_DYLIB="$PWD/projects/keepkey-vault/emulator-bundle/libkkemu.dylib"

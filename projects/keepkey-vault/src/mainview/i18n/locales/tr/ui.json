@@ -1011,5 +1011,18 @@
   "ma5712894": "{{wallet}} üzerinde onayla",
   "m8f3622d8": "{{wallet}} üzerinde reddet",
   "m3521e76a": "{{wallet}} emülatörünü durdur",
-  "m58f2186e": "{{wallet}} ve kurtarma ifadesi bu bilgisayardan silinsin mi?"
+  "m58f2186e": "{{wallet}} ve kurtarma ifadesi bu bilgisayardan silinsin mi?",
+  "mffe7f382": "Tuş takımındaki konumları değil, PIN'in kendisini yazın.",
+  "meb48974e": "Son istek reddedildi: {{reason}}",
+  "mc9450e48": "Bekliyor",
+  "m8a6979e4": "Kaydedildi",
+  "mbca3294": "Hazır",
+  "m8cdb9a3d": "Durduruluyor…",
+  "m213e90fa": "Tekrar dene",
+  "m8bc9ea57": "Kurtarma ifadesi",
+  "mfb54b6f": "Emülatör yazılımı",
+  "m343a8cee": "Yerleşik emülatör",
+  "m9f9ae65d": "{{version}} · yerleşik emülatör",
+  "mc59388d8": "derleme {{id}}",
+  "m9099a6e4": "Doğrulanmamış {{what}}"
 }

@@ -646,9 +646,9 @@ export type VaultRPCSchema = {
       /** Emulator-only: display live recovery words in its window; no words in the RPC reply. */
       emulatorRevealSeed: { params: void; response: { seedDisplayed: true; flashName: string } }
       /** Emulator-only: capture the current OLED frame as a PNG on disk (visual proof for automated test drivers). */
+      emulatorCaptureFrame: { params: { label?: string; dir?: string } | void; response: { path: string } }
       // The same requests as POST /emulator/swarm/<what> (emulator-swarm-api.ts).
       emulatorSwarm: { params: { what: 'list' | 'start' | 'answer' | 'auto-approve' | 'stop' | 'erase'; body?: Record<string, unknown> }; response: unknown }
-      emulatorCaptureFrame: { params: { label?: string; dir?: string } | void; response: { path: string } }
 
       // ── WalletConnect (native v2) ────────────────────────────────────
       wcPair: { params: { uri: string }; response: void }

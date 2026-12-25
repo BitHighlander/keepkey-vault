@@ -26,11 +26,13 @@ export interface SwarmInstance {
   boot: number
   state: 'stopped' | 'starting' | 'ready' | 'busy' | 'stopping' | 'failed'
   error?: string
+  /** What the device said when it refused the last call. Gone when the next one starts. */
+  refusal?: string
   firmware?: string
   /** The firmware build it runs; null is the app's own. */
   build: string | null
   autoApprove: boolean
-  /** The operating system confines it: no network, no files, no other programs. */
+  /** macOS confines it: no network, no writing, no reading under /Users or on another disk, no other programs. */
   confined: boolean
   prompt: SwarmPrompt | null
   /** 256 x 64, one bit a pixel, base64: byte x + (y >> 3) * 256, bit y & 7. */

@@ -78,6 +78,10 @@ try {
   else {
     const fixProblems = electrobunFixProblems(join(work, backend, '..', '..', '..'))
     fixProblems.length === 0 ? ok('Electrobun fork fixes (RPC non-Error reply, preload crypto.subtle wait)') : fixProblems.forEach(fail)
+    // The emulator swarm runs every emulator in this program. Without it none can start.
+    const child = join(work, backend, '..', '..', 'emulator', 'child.ts')
+    existsSync(child) && readFileSync(child).equals(readFileSync(join(import.meta.dir, '../src/bun/emulator-child.ts')))
+      ? ok('emulator swarm program') : fail('emulator/child.ts is missing or differs from src/bun/emulator-child.ts')
     // macOS checks Monero below, after the outer seal. Elsewhere the raw reviewed bytes ship
     // unsigned, so no seal is involved; a platform without reviewed pins reports nothing.
     if (os !== 'macos') {

@@ -71,6 +71,14 @@ test('a script starts emulators, reads each page, answers it, and gets each sign
   const [it] = its
   expect((await post('auto-approve', { id: it.id, boot: it.boot, on: true })).autoApprove).toBe(true)
   expect(await post('wire', { id: it.id, boot: it.boot, type: 1, data: '0a0268691001' })).toMatchObject({ ok: true, result: { type: 2, data: '0a026869' }, pages: [{ approved: true }] })
+  // They go in as hex too, so what one call answers is what the other takes.
+  const cipher = (method: string, value: unknown, encrypt = false) => post('call', { id: it.id, boot: it.boot, method, params: [{ addressNList: eth, key: 'note', value, encrypt, iv: '00'.repeat(16) }] })
+  const plain = Buffer.from('thirty-two letters of plain text').toString('hex'), sealed = await cipher('cipherKeyValue', plain, true)
+  expect(sealed.result).toMatch(/^[0-9a-f]{64}$/)
+  expect(sealed.result).not.toBe(plain)
+  expect(await cipher('decryptKeyValue', sealed.result)).toMatchObject({ ok: true, result: plain })
+  for (const value of ['plain text', 'abc', undefined]) expect((await cipher('cipherKeyValue', value)).status).toBe(400)
+  expect(await post('call', { id: it.id, boot: it.boot, method: 'cosmosSignMessage' })).toEqual({ status: 400, error: 'There is no wallet call cosmosSignMessage.' })
 
   expect((await post('erase', { id: it.id })).status).toBe(409)
   await post('stop', { id: it.id, boot: it.boot })

@@ -17,7 +17,6 @@ import { AUTO_LOCK_CHOICES, DEFAULT_AUTO_LOCK_MS, MONERO_FEATURE } from "../../s
 import { Z } from "../lib/z-index"
 import type { DeviceStateInfo, AppSettings, EmulatorWalletInfo, EmulatorBuildInfo, EmulatorNextBuild } from "../../shared/types"
 import { isBitcoinOnlyVariant } from "../../shared/flags"
-import { EmulatorSwarm } from "./EmulatorSwarm"
 import { SelfHostNodePanel } from "./SelfHostNodePanel"
 import { MoneroNodePanel } from './MoneroNodePanel'
 import { moneroNodeError, moneroToggleError } from "../lib/monero-toggle-error"
@@ -62,6 +61,7 @@ interface DeviceSettingsDrawerProps {
 	onOpenMobilePairing?: () => void
 	/** Opens the network picker (multi-chain only). */
 	onChooseNetworks?: () => void
+	onOpenSwarm?: () => void
 	onRestApiChanged?: (enabled: boolean) => void
 	/** Self-host node connected (tested OK + saved) — parent closes the drawer and runs the walkthrough. */
 	onNodeConnected?: () => void
@@ -168,7 +168,7 @@ function VerificationBadge({ verified, t }: { verified?: boolean; t: TFunction<'
 
 // ── Main Component ──────────────────────────────────────────────────
 
-export function DeviceSettingsDrawer({ open, onClose, deviceState, onCheckForUpdate, onDownloadUpdate, onApplyUpdate, updatePhase, appVersion, onOpenAuditLog, onOpenPairedApps, onOpenMobilePairing, onChooseNetworks, onRestApiChanged, onNodeConnected, onWordCountChange }: DeviceSettingsDrawerProps) {
+export function DeviceSettingsDrawer({ open, onClose, deviceState, onCheckForUpdate, onDownloadUpdate, onApplyUpdate, updatePhase, appVersion, onOpenAuditLog, onOpenPairedApps, onOpenMobilePairing, onChooseNetworks, onOpenSwarm, onRestApiChanged, onNodeConnected, onWordCountChange }: DeviceSettingsDrawerProps) {
   const uiText = useUiTranslation()
 
 	const [settingsCategory, setSettingsCategory] = useState<SettingsCategory>("general")
@@ -395,12 +395,11 @@ export function DeviceSettingsDrawer({ open, onClose, deviceState, onCheckForUpd
 	const toggleEmulator = useCallback(async (enabled: boolean) => {
 		setTogglingEmulator(true)
 		try {
-			const result = await rpcRequest<AppSettings>("setEmulatorEnabled", { enabled }, 10000)
+			const result = await rpcRequest<AppSettings>("setEmulatorEnabled", { enabled }, 60000)
 			setAppSettings(result)
 		} catch (e: any) { console.error("setEmulatorEnabled:", e) }
 		setTogglingEmulator(false)
 	}, [])
-	const [swarmOpen, setSwarmOpen] = useState(false)
 	const toggleSwarm = useCallback(async (enabled: boolean) => {
 		setTogglingEmulator(true)
 		try { setAppSettings(await rpcRequest<AppSettings>("setEmulatorSwarmEnabled", { enabled }, 60000)) }
@@ -1829,12 +1828,11 @@ export function DeviceSettingsDrawer({ open, onClose, deviceState, onCheckForUpd
 											<Box>
 												<Text fontSize="sm" color="kk.textPrimary" fontWeight="500">{uiText("Emulator swarm")}</Text>
 												<Text fontSize="xs" color="kk.textSecondary" mt="0.5">{uiText("Run many emulators at once, each with its own disposable test wallet. Turning this off stops them all.")}</Text>
-												{appSettings.emulatorSwarmEnabled && <Button size="xs" variant="outline" mt="2" onClick={() => setSwarmOpen(true)}>{uiText("Open emulator swarm")}</Button>}
+												{appSettings.emulatorSwarmEnabled && <Button size="xs" variant="outline" mt="2" onClick={onOpenSwarm}>{uiText("Open emulator swarm")}</Button>}
 											</Box>
 											<Toggle label={uiText("Emulator swarm")} checked={appSettings.emulatorSwarmEnabled} onChange={toggleSwarm} disabled={togglingEmulator} />
 										</Flex>
 									)}
-									{swarmOpen && <EmulatorSwarm onClose={() => setSwarmOpen(false)} />}
 								</VStack>
 							)}
 						</VStack>

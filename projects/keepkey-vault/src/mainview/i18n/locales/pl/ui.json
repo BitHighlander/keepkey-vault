@@ -1008,5 +1008,18 @@
   "ma5712894": "Zatwierdź na {{wallet}}",
   "m8f3622d8": "Odrzuć na {{wallet}}",
   "m3521e76a": "Zatrzymaj {{wallet}}",
-  "m58f2186e": "Usunąć {{wallet}} i jego frazę odzyskiwania z tego komputera?"
+  "m58f2186e": "Usunąć {{wallet}} i jego frazę odzyskiwania z tego komputera?",
+  "mffe7f382": "Wpisz sam PIN, a nie pozycje na klawiaturze numerycznej.",
+  "meb48974e": "Ostatnie żądanie odrzucone: {{reason}}",
+  "mc9450e48": "Oczekuje",
+  "m8a6979e4": "Zapisano",
+  "mbca3294": "Gotowe",
+  "m8cdb9a3d": "Zatrzymywanie…",
+  "m213e90fa": "Spróbuj ponownie",
+  "m8bc9ea57": "Fraza odzyskiwania",
+  "mfb54b6f": "Oprogramowanie emulatora",
+  "m343a8cee": "Dołączony emulator",
+  "m9f9ae65d": "{{version}} · dołączony emulator",
+  "mc59388d8": "kompilacja {{id}}",
+  "m9099a6e4": "Niezweryfikowane: {{what}}"
 }

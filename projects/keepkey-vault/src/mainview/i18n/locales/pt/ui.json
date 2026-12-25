@@ -3311,5 +3311,7 @@
   "ma5712894": "Aprovar em {{wallet}}",
   "m8f3622d8": "Rejeitar em {{wallet}}",
   "m3521e76a": "Parar {{wallet}}",
-  "m58f2186e": "Excluir {{wallet}} e sua frase de recuperação deste computador?"
+  "m58f2186e": "Excluir {{wallet}} e sua frase de recuperação deste computador?",
+  "mffe7f382": "Digite o próprio PIN, não as posições no teclado numérico.",
+  "meb48974e": "Última solicitação recusada: {{reason}}"
 }

@@ -1007,5 +1007,18 @@
   "ma5712894": "Aprobar en {{wallet}}",
   "m8f3622d8": "Rechazar en {{wallet}}",
   "m3521e76a": "Detener {{wallet}}",
-  "m58f2186e": "¿Eliminar {{wallet}} y su frase de recuperación de esta computadora?"
+  "m58f2186e": "¿Eliminar {{wallet}} y su frase de recuperación de esta computadora?",
+  "mffe7f382": "Escribe el PIN en sí, no las posiciones del teclado.",
+  "meb48974e": "Última solicitud rechazada: {{reason}}",
+  "mc9450e48": "Esperando",
+  "m8a6979e4": "Guardado",
+  "mbca3294": "Listo",
+  "m8cdb9a3d": "Deteniendo…",
+  "m213e90fa": "Intentar de nuevo",
+  "m8bc9ea57": "Frase de recuperación",
+  "mfb54b6f": "Firmware del emulador",
+  "m343a8cee": "Emulador incluido",
+  "m9f9ae65d": "{{version}} · emulador incluido",
+  "mc59388d8": "compilación {{id}}",
+  "m9099a6e4": "{{what}} sin verificar"
 }

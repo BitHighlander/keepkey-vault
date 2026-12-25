@@ -18,12 +18,14 @@ const EXCLUSIVE = process.platform === 'darwin' ? 0x20 /* O_EXLOCK */ | constant
 export function swarmStore(home = homedir(), key: () => Buffer = getOrCreateKey): SwarmStore {
   const dir = join(home, '.keepkey', 'emulator', 'swarm')
   const wallet = (id: string) => join(dir, `${id}.enc`)
+  let kept: Buffer | undefined
+  const secret = () => kept ??= key() // read once: on Windows each read starts a program, and every emulator waits for it
   return {
     list: () => existsSync(dir) ? readdirSync(dir).filter(name => /^[a-z0-9][a-z0-9-]{0,31}\.enc$/.test(name)).map(name => name.slice(0, -4)) : [],
-    load: id => existsSync(wallet(id)) ? decrypt(readFileSync(wallet(id)), key()) : null,
+    load: id => existsSync(wallet(id)) ? decrypt(readFileSync(wallet(id)), secret()) : null,
     save(id, flash) {
       const next = `${wallet(id)}.new`
-      writeFileSync(next, encrypt(Buffer.from(flash.buffer, flash.byteOffset, flash.length), key()), { mode: 0o600 })
+      writeFileSync(next, encrypt(Buffer.from(flash.buffer, flash.byteOffset, flash.length), secret()), { mode: 0o600 })
       renameSync(next, wallet(id)) // the old image stays whole until the new one is
     },
     erase(id) { rmSync(wallet(id)); rmSync(join(dir, `${id}.lock`), { force: true }) },

@@ -1006,5 +1006,18 @@
   "ma5712894": "Approva su {{wallet}}",
   "m8f3622d8": "Rifiuta su {{wallet}}",
   "m3521e76a": "Arresta {{wallet}}",
-  "m58f2186e": "Eliminare {{wallet}} e la sua frase di recupero da questo computer?"
+  "m58f2186e": "Eliminare {{wallet}} e la sua frase di recupero da questo computer?",
+  "mffe7f382": "Digita il PIN vero e proprio, non le posizioni sul tastierino.",
+  "meb48974e": "Ultima richiesta rifiutata: {{reason}}",
+  "mc9450e48": "In attesa",
+  "m8a6979e4": "Salvato",
+  "mbca3294": "Pronto",
+  "m8cdb9a3d": "Arresto in corso…",
+  "m213e90fa": "Riprova",
+  "m8bc9ea57": "Frase di recupero",
+  "mfb54b6f": "Firmware dell’emulatore",
+  "m343a8cee": "Emulatore incluso",
+  "m9f9ae65d": "{{version}} · emulatore incluso",
+  "mc59388d8": "build {{id}}",
+  "m9099a6e4": "{{what}} non verificata"
 }

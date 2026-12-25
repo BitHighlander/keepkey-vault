@@ -1001,5 +1001,18 @@
   "ma5712894": "Goedkeuren op {{wallet}}",
   "m8f3622d8": "Weigeren op {{wallet}}",
   "m3521e76a": "{{wallet}} stoppen",
-  "m58f2186e": "{{wallet}} en de bijbehorende herstelzin van deze computer verwijderen?"
+  "m58f2186e": "{{wallet}} en de herstelzin van deze computer verwijderen?",
+  "mffe7f382": "Typ de pincode zelf, niet de posities op het toetsenblok.",
+  "meb48974e": "Laatste verzoek geweigerd: {{reason}}",
+  "mc9450e48": "In afwachting",
+  "m8a6979e4": "Opgeslagen",
+  "mbca3294": "Gereed",
+  "m8cdb9a3d": "Stoppen…",
+  "m213e90fa": "Opnieuw proberen",
+  "m8bc9ea57": "Herstelzin",
+  "mfb54b6f": "Emulatorfirmware",
+  "m343a8cee": "Meegeleverde emulator",
+  "m9f9ae65d": "{{version}} · meegeleverde emulator",
+  "mc59388d8": "build {{id}}",
+  "m9099a6e4": "{{what}} (niet geverifieerd)"
 }

@@ -1,83 +1,113 @@
 # Epic: emulator swarm
 
-Status: exploration, 2026-12-22. Based on develop `e75959539`, firmware `296aa1e2c`.
-Goal: Vault runs many emulators at once, in real time, isolated, at low host cost.
+KeepKey Desktop runs up to 32 firmware emulators at once, each isolated, at almost
+no cost while they wait. Off by default.
 
-## Why it pegs the CPU
+| Phase | State |
+|---|---|
+| 1. Stop the CPU spin in the firmware | on fork alpha since 2026-12-23 (`60b53035d`); reaches Desktop with the next certified emulator |
+| 2. Move today's single emulator into a child process | not started, see below |
+| 3. Swarm manager and API | done, branch `feat/emulator-swarm` |
+| 4. Grid of live screens | done, same branch |
 
-A waiting prompt spins. Confirm, PIN, passphrase and dice all wait in
-`tiny_msg_poll_and_buffer()` (firmware `lib/board/messages.c`) with no sleep on
-emulator builds. Confirm and PIN also repack the 256x64 screen on every pass.
-Idle is already cheap: the poll thread sleeps 16 ms.
+## Try it
 
-Measured on an M4 Max, one process per emulator, blank in-memory flash:
+Settings → Feature Flags → turn on **Emulator**, then **Emulator swarm** under it →
+**Open emulator swarm**. Choose how many, a recovery phrase and a firmware, press Start.
 
-| Case | Before | With `wait-nap.firmware.patch` |
+Every wallet here is disposable: a new random phrase, or a public test phrase. Never
+send real money to one. They are kept in `~/.keepkey/emulator/swarm`, apart from your
+own emulator wallets.
+
+## Scripts
+
+`POST http://localhost:1646/emulator/swarm/<what>` with a JSON body and a pairing key
+(`Authorization: Bearer …`). It works with no KeepKey connected.
+
+| what | body | answer |
 |---|---|---|
-| 1 idle | 0.1% of a core | 0.1% |
-| 1 waiting on a confirm | 95% | 1.2% |
-| 32 waiting on a confirm | not run (would need about 30 cores) | 48% of one core, 80 MB total |
-| Ping + confirm round trip | 18.9 ms | 20.0 ms |
+| `list` | `{}` | `{ instances }`: running ones and saved wallets |
+| `start` | `{ id?, seed?, build?, autoApprove? }` | the instance; without `id` the next free name |
+| `status` | `{ id, boot }` | the instance: state, prompt, screen |
+| `call` | `{ id, boot, method, params }` | one hdwallet call; waits until the device has answered |
+| `wire` | `{ id, boot, type, data }` | one raw firmware message, `data` in hex |
+| `answer` | `{ id, boot, prompt, approved }` or `pin` or `passphrase` | the instance |
+| `auto-approve` | `{ id, boot, on }` | the instance |
+| `stop` | `{ id, boot }` | saves the wallet and ends the process |
+| `erase` | `{ id }` | deletes a stopped wallet |
 
-- The patch sleeps 1 ms per empty poll, `#ifdef EMULATOR` only.
-- The standalone `kkemu` in `~/.keepkey/emulator` (13 Sep) burns 87% of a core
-  even when idle. One built from the pinned firmware uses under 1%.
-- Only confirm was measured. PIN, passphrase and dice share the wait function.
-- Firmware unit and python-keepkey suites have not been run on the patch.
+- `seed`: `random` (default), `all`, `abandon` or `alcohol`. No request can carry words.
+- `build`: the SHA-256 of an installed emulator firmware. Leave it out for the app's own.
+- `boot` comes with the instance and says which start of it you mean.
+- `call` answers `{ ok, result | error, pages }`. `pages` is every page the device drew,
+  with its text and what it was answered. A refusal by the device is an answer, not an error.
+- Bytes in an answer are hex. `screen` is 256 × 64, one bit a pixel, base64.
 
-Reproduce: `cc -O2 bench.c -o bench && ./bench ./libkkemu.dylib confirm 6`
+```sh
+swarm() { curl -s localhost:1646/emulator/swarm/$1 -H "Authorization: Bearer $KEY" -d "$2"; }
+swarm start '{"seed":"all"}'                    # {"id":"swarm-1","boot":1787…,"state":"ready",…}
+swarm call  '{"id":"swarm-1","boot":1787…,"method":"ethGetAddress","params":[{"addressNList":[2147483692,2147483708,2147483648,0,0],"showDisplay":true}]}' &
+swarm status '{"id":"swarm-1","boot":1787…}'    # …"prompt":{"id":4,"kind":"button","title":"Ethereum Account #0",…}
+swarm answer '{"id":"swarm-1","boot":1787…,"prompt":4,"approved":true}'
+```
 
-## What stops Vault running two
+## Rules, and what keeps them
 
-- `libkkemu` keeps all state in C globals; a second `kkemu_init` returns -1.
-- `emulator.ts` holds one `ffi`, one `activeFlash`, one `emuInstance`.
-- `emulator-window.ts` holds one window, one pending confirm, one frame queue.
-- `emulator-transport.ts` always reports the single `emulator-default` device.
-- `index.ts` builds one `EngineController`; signing code reads `engine.isEmulator`
-  throughout, and REST serves that one engine on port 1646.
-- The watchdog kills all of Vault if an emulator call hangs.
+1. **One wallet, one owner.** An exclusive file lock; a second start is refused, also
+   from another Desktop (macOS).
+2. **Never your own wallets.** Its own folder; names cannot leave it; phrases come from
+   Desktop only.
+3. **A child never sees the key.** It gets its one decrypted image over a pipe.
+4. **No network.** On macOS the system also refuses files, the home folder and other
+   programs (`sandbox-exec`). Windows has no such fence: only run firmware you trust.
+5. **No "current emulator".** Every request names the instance and its boot number, and
+   an answer names the prompt. A late one is refused.
+6. **Auto-approve** is per instance and off by default.
+7. **Limits.** 32 instances. An emulator that is silent for 2 minutes while working is
+   ended alone, and so is one that has only drawn for 40; a page nobody answers for
+   4 minutes is declined. Time the Mac sleeps does not count. The wallet is saved after
+   every call, and firmware that finds no wallet in a saved one is refused instead of
+   getting a new one.
 
-## Design: one child process per emulator
+## What it costs
 
-Vault is the supervisor. Each child is a Bun process that loads the existing
-library, owns one flash image in memory, and talks to Vault over its IPC pipe.
-A Bun child measured 9 MB and 0.3% CPU idle.
+M4 Max, the firmware bundled today, which still spins (2026-12-25):
 
-Rejected:
-- Context pointers through the firmware: a rewrite of shared device code.
-- Loading copies of the library in one process: it works (tested), but a crash
-  takes down Vault and every seed shares one address space.
-- Containers: no macOS key store, extra VM, nothing gained over a process.
+| | CPU | Memory | Time |
+|---|---|---|---|
+| 32 idle | 14% of one core | 1.2 GB | |
+| 32 waiting on a page | 0.0% (was a whole core each) | 1.3 GB | |
+| Start 32 | | | 0.7 s |
+| Approve all 32, all signed | | | 0.3 s |
 
-## Rules
+Firmware without phase 1 spins while a page waits. Desktop freezes such an emulator
+(`SIGSTOP`) once its screen has been still for 1.5 s and wakes it to answer, so this
+works with every firmware build. Phase 1 is needed for today's single emulator, which
+runs inside Desktop and cannot be frozen, and on Windows, where nothing is frozen.
 
-1. One flash image has one owner. Starting it twice is refused (exclusive lock).
-2. Swarm wallets are a separate, disposable kind: generated seeds, own folder.
-   A swarm can never open `default` or any other saved wallet.
-3. A child gets only its own decrypted flash. Vault keeps the key store key.
-4. No child opens a network port. The pipe is the only way in.
-5. Every request, frame and decision carries the instance id and boot number.
-   No "current emulator" fallback: a missing id is an error.
-6. Auto-approve is set per instance, off by default, disposable wallets only.
-7. Limits: a maximum instance count and a deadline per call. A hung child is
-   killed alone, and its last saved flash is kept.
+`bench.c` measures one library without Desktop:
+`cc -O2 bench.c -o bench && ./bench ./libkkemu.dylib confirm 6`
 
-## Phases
+## Tests
 
-1. **Stop the spin.** Land the patch in firmware alpha with a CPU regression
-   test, run both suites, then ship a new certified library in Vault.
-   Helps today's single emulator.
-2. **Move the single emulator into a child.** Same UI and behaviour. The
-   watchdog then kills the child instead of Vault.
-3. **Swarm manager.** `Map<id, child>`, start/stop/list, rules above, an API
-   addressed by instance id. Test: 16 instances signing at once, each signature
-   from its own seed; kill one, the other 15 finish.
-4. **Swarm view.** A grid of live screens with per-instance approve/reject.
+- `make test-emu-swarm` on the real library (`KK_EMU_DYLIB` picks another): 16 sign at
+  once from 16 seeds; one is killed and 15 finish; pages, PIN, hang, lock, sandbox, HTTP.
+- `make test-unit`: the switch, the API and the view.
 
-The main wallet UI keeps one active device throughout. Making the whole
-dashboard multi-device would touch every `engine.` use and is out of scope.
+## Phase 2, and why it waits
 
-## Open decision
+Today's emulator runs inside Desktop (`emulator.ts`, `emulator-window.ts`,
+`emulator-transport.ts`, about 1,900 lines). If it hangs, the watchdog ends all of
+Desktop. Moving it into a child fixes that, but it is the code that opens the
+`default` wallet, which can hold real funds, so it needs the owner at hand.
 
-Who drives the swarm in phase 3: test scripts through the API (assumed here),
-or people through the UI? The second pulls phase 4 forward.
+## Known limits
+
+- A wallet wiped inside the swarm has to be erased before its name can start again. So has
+  one with twelve or more wrong PINs: its countdown is longer than rule 7 allows.
+- The chosen firmware is not kept with a wallet. After a restart of Desktop, a wallet made on
+  7.16.0 starts on the bundled 7.17.0 unless 7.16.0 is chosen again, and cannot go back.
+- The emulator library has no idle clock, so an emulator never locks itself.
+- One child is one process because the library keeps its state in C globals.
+- The main wallet view keeps one active device. A dashboard for many devices would
+  touch every use of `engine.` and is out of scope.

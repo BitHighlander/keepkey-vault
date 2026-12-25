@@ -22,12 +22,18 @@ const open = (path: string) => dlopen(path, {
   kkemu_trylock: { args: [], returns: i32 }, kkemu_unlock: { args: [], returns: FFIType.void },
 }).symbols
 
+// A process group of its own. KeepKey Desktop freezes this process while a page waits
+// (emulator-swarm.ts); if Desktop dies meanwhile, macOS wakes and ends a frozen group
+// that has lost its parent. In Desktop's own group it would stay frozen for good.
+if (process.platform === 'darwin') dlopen('libSystem.B.dylib', { setpgid: { args: [i32, i32], returns: i32 } }).symbols.setpgid(0, 0)
+
 const send = (message: unknown) => { process.send!(message) }
 const digest = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
 let emulator: ReturnType<typeof open> | undefined
 let flash: Uint8Array
 let saved = ''
 let quickUntil = 0
+const waiting: { iface: 0 | 1; data: Uint8Array }[] = []
 
 function boot(order: Extract<Order, { t: 'boot' }>) {
   if (digest(new Uint8Array(readFileSync(order.library))) !== order.sha256) throw new Error('The emulator library is not the one that was chosen.')
@@ -42,15 +48,23 @@ function boot(order: Extract<Order, { t: 'boot' }>) {
   send({ t: 'up' })
 }
 
+/** Desktop's messages to the firmware, in order. It has room for 127 reports; a longer message waits here. */
+function feed() {
+  while (emulator && waiting.length && emulator.kkemu_write(ptr(waiting[0].data), 64, waiting[0].iface) === 0) waiting.shift()
+}
+
 /** Firmware output to Desktop. Quick for a second after any traffic, else 20 times a second. */
 function relay() {
   if (!emulator) return
+  feed()
   const packet = new Uint8Array(64)
   const frame = new Uint8Array(2048)
-  let moved = false
-  for (const iface of [0, 1] as const) {
-    while (emulator.kkemu_read(ptr(packet), 64, iface) > 0) { send({ t: 'read', iface, data: packet.slice() }); moved = true }
-  }
+  // The debug pipe is read first and sent last, so an answer on it never overtakes what the firmware said before it.
+  const debug: Uint8Array[] = []
+  while (emulator.kkemu_read(ptr(packet), 64, 1) > 0) debug.push(packet.slice())
+  let moved = debug.length > 0
+  while (emulator.kkemu_read(ptr(packet), 64, 0) > 0) { send({ t: 'read', iface: 0, data: packet.slice() }); moved = true }
+  for (const data of debug) send({ t: 'read', iface: 1, data })
   let drawn = false
   while (emulator.kkemu_pop_frame(ptr(frame))) drawn = true
   if (drawn) send({ t: 'screen', data: frame })
@@ -74,7 +88,8 @@ process.on('message', async (order: Order) => {
     if (order.t === 'boot') boot(order)
     else if (order.t === 'write') {
       quickUntil = Date.now() + 1000
-      if (emulator!.kkemu_write(ptr(order.data), 64, order.iface) !== 0) throw new Error('The emulator stopped taking messages.')
+      waiting.push(order)
+      feed()
     } else if (order.t === 'save') await save()
     else {
       emulator!.kkemu_shutdown() // ends a waiting prompt and writes the wallet back to the image

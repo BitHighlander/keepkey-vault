@@ -1000,5 +1000,18 @@
   "ma5712894": "Auf {{wallet}} genehmigen",
   "m8f3622d8": "Auf {{wallet}} ablehnen",
   "m3521e76a": "{{wallet}} stoppen",
-  "m58f2186e": "{{wallet}} und die zugehörige Wiederherstellungsphrase von diesem Computer löschen?"
+  "m58f2186e": "{{wallet}} samt Wiederherstellungsphrase löschen?",
+  "mffe7f382": "Gib die PIN selbst ein, nicht die Positionen auf dem Ziffernfeld.",
+  "meb48974e": "Letzte Anfrage abgelehnt: {{reason}}",
+  "mc9450e48": "Wartet",
+  "m8a6979e4": "Gespeichert",
+  "mbca3294": "Bereit",
+  "m8cdb9a3d": "Wird gestoppt…",
+  "m213e90fa": "Erneut versuchen",
+  "m8bc9ea57": "Wiederherstellungsphrase",
+  "mfb54b6f": "Emulator-Firmware",
+  "m343a8cee": "Mitgelieferter Emulator",
+  "m9f9ae65d": "{{version}} · mitgelieferter Emulator",
+  "mc59388d8": "Build {{id}}",
+  "m9099a6e4": "{{what}} (nicht verifiziert)"
 }

@@ -47,6 +47,7 @@ import { useLatestBalances } from "./lib/commandBus"
 import { AppStore } from "./components/AppStore"
 import { AddressBookView } from "./components/AddressBookView"
 import { DeviceSettingsDrawer } from "./components/DeviceSettingsDrawer"
+import { EmulatorSwarm } from "./components/EmulatorSwarm"
 import { UpdateBanner } from "./components/UpdateBanner"
 import { IncomingTxToast, type IncomingTx } from "./components/IncomingTxToast"
 import { useDeviceState } from "./hooks/useDeviceState"
@@ -66,7 +67,7 @@ type SigningPhase = "approve" | "sending-payload" | "device-confirm"
 
 const SIGNING_PAYLOAD_MIN_MS = 15000
 
-function App() {
+function Desktop({ swarmOpen, onOpenSwarm }: { swarmOpen: boolean; onOpenSwarm: () => void }) {
   const uiText = useUiTranslation()
   const multisigEnabled = useBtcMultisigEnabled()
 
@@ -1022,7 +1023,9 @@ function App() {
 		&& (phase === "claimed" || phase === "leave-bootloader" || phase === "splash")
 	const pinType = deviceState.pinPromptOpen !== false && !unlockPaused ? pinRequestType : null
 	const wipeDeferred = deviceState.wipePending === "replug"
-	const lockPresentation = deviceLockPresentation({ preReady, view: deviceView, pinType, wipeDeferred, passphraseRequested })
+	// The startup card lies under the emulator swarm's grid, so with that open the prompt goes over it.
+	const inlinePrompt = preReady && !swarmOpen
+	const lockPresentation = deviceLockPresentation({ preReady: inlinePrompt, view: deviceView, pinType, wipeDeferred, passphraseRequested })
 	const lockCard: DeviceLockCardProps = {
 		device: deviceState, view: wipeDeferred ? "wipe-pending" : deviceView ?? "locked", pinType, requestSeq: pinRequestSeq,
 		failed: pinFailed, errorDetail: pinErrorDetail, unlockError, showUnlockButton,
@@ -1030,7 +1033,9 @@ function App() {
 		onCancelDeferredWipe: () => rpcRequest("cancelDeferredWipe"),
 	}
 	const pinOverlay = lockPresentation === "overlay" && (
-		<Dialog.Root open placement="center" closeOnEscape={false} closeOnInteractOutside={false}>
+		// Coming up over the swarm's grid, the pad does not take the keyboard by itself (PinEntry.tsx). While there is none: undefined, since null would leave the dialog without its focus trap.
+		<Dialog.Root open placement="center" closeOnEscape={false} closeOnInteractOutside={false}
+			initialFocusEl={swarmOpen ? () => (document.querySelector<HTMLElement>("[data-pin-pad]") ?? undefined)! : undefined}>
 			<Portal>
 				<Dialog.Backdrop bg="rgba(11,11,14,0.28)" backdropFilter="blur(20px) saturate(140%)" zIndex={Z.overlay + 10} />
 				<Dialog.Positioner zIndex={Z.overlay + 11} p="2" pt="calc(var(--kk-device-flow-top) + 8px)" overflowY="auto">
@@ -1041,7 +1046,7 @@ function App() {
 			</Portal>
 		</Dialog.Root>
 	)
-	const inlinePassphrase = preReady && passphraseRequested
+	const inlinePassphrase = inlinePrompt && passphraseRequested
 	const passphraseOverlay = passphraseRequested && !inlinePassphrase ? (
 		<PassphraseEntry onSubmit={handlePassphraseSubmit} onCancel={handlePassphraseCancel} />
 	) : null
@@ -1161,6 +1166,7 @@ function App() {
 					onApplyUpdate={update.applyUpdate}
 					updatePhase={update.phase}
 					updateVersion={update.info?.version}
+					onOpenSwarm={onOpenSwarm}
 				/>
 				<CommandPalette
 					open={paletteOpen}
@@ -1188,7 +1194,7 @@ function App() {
 		const activeCredential = !!pinType || passphraseRequested || wipeDeferred
 		const awaitingDevice = activeCredential || deviceView === "pin-wait"
 		return (
-			<>{splashNav}{resizeHandles}{updateBanner}{firmwareDropZone}
+			<>{splashNav}{resizeHandles}{updateBanner}{firmwareDropZone}{passphraseOverlay}{pinOverlay}
 				{!awaitingDevice && <>{signingOverlay}{pairingOverlay}{charOverlay}</>}
 				<PreReadyScreen device={deviceState} view={deviceView}
 					phase={phase} unlocking={unlockBusy}
@@ -1209,7 +1215,7 @@ function App() {
 			<>{splashNav}{resizeHandles}{updateBanner}{firmwareDropZone}{signingOverlay}{pairingOverlay}{passphraseOverlay}{charOverlay}{pinOverlay}
 				<OobSetupWizard reinstallOfficial={bootloaderInstall} statusCard={deviceView && <DeviceStatusCard compact device={deviceState} view={deviceView} />} onComplete={() => { setWizardComplete(true); setSetupInProgress(false); setBootloaderInstall(false) }} onSkipFirmware={() => { setFirmwareSkipped(true); setWizardComplete(true); setSetupInProgress(false); setBootloaderInstall(false) }} onSetupInProgress={setSetupInProgress} onWordCountChange={setRecoveryWordCount} onWalletCreated={handleWalletCreated} />
 				{/* Developer-only: shown once the emulator is enabled in Settings. */}
-				{emulatorEnabled && <Box position="fixed" right="24px" bottom="24px" zIndex={1900} textAlign="right">
+				{emulatorEnabled && !swarmOpen && <Box position="fixed" right="24px" bottom="24px" zIndex={1900} textAlign="right">
 					{emulatorStartError && <Text mb="2" maxW="340px" fontSize="12px" color="kk.error">{emulatorStartError}</Text>}
 					{emulatorChoices && <EmulatorWalletChooser wallets={emulatorChoices} firmware={emulatorFirmware} onPick={startEmulatorFromSetup} onClose={() => setEmulatorChoices(null)} busy={startingEmulator} error={emulatorStartError} />}
 					<Button
@@ -1340,6 +1346,7 @@ function App() {
 				onOpenPairedApps={() => setPairedAppsOpen(true)}
 				onOpenMobilePairing={() => setMobilePairingOpen(true)}
 				onChooseNetworks={() => { setSettingsOpen(false); setNetworkPickerOpen(true) }}
+				onOpenSwarm={onOpenSwarm}
 				onRestApiChanged={setRestApiEnabled}
 				onNodeConnected={() => {
 					setSettingsOpen(false)
@@ -1546,6 +1553,15 @@ function App() {
 			)}
 		</>
 	)
+}
+
+/** The emulator swarm needs no KeepKey: its grid is drawn outside every phase above, so none of them can close it. */
+function App() {
+	const [swarmOpen, setSwarmOpen] = useState(false)
+	return <>
+		<Desktop swarmOpen={swarmOpen} onOpenSwarm={() => setSwarmOpen(true)} />
+		{swarmOpen && <EmulatorSwarm onClose={() => setSwarmOpen(false)} />}
+	</>
 }
 
 export default App

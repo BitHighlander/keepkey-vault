@@ -3,16 +3,16 @@
  * process (emulator-child.ts) with one wallet image and one library.
  *
  * What this file guarantees:
- *  - One wallet runs in one emulator. A second start is refused, also from another Desktop.
+ *  - One wallet runs in one emulator. A second start is refused; on macOS also from another Desktop.
  *  - Every request names the emulator and which start of it is meant. There is no "current" one.
  *  - A prompt waits for an answer to that very prompt. Auto-approve is off unless asked for.
  *  - An emulator that hangs, dies or talks nonsense is ended alone. The others do not
  *    notice, and its wallet keeps its last save.
- *  - On macOS an emulator cannot use the network, write a file, read the owner's home
- *    folder or start a program.
+ *  - On macOS an emulator cannot use the network, write a file, start or end another program,
+ *    or read anything but itself under /Users and on other disks. Without that it does not start.
  */
 import * as core from '@keepkey/hdwallet-core'
-import { create, Transport, TransportTimeoutError, type KeepKeyHDWallet, type TransportDelegate } from '@keepkey/hdwallet-keepkey'
+import { create, Transport, type KeepKeyHDWallet, type TransportDelegate } from '@keepkey/hdwallet-keepkey'
 import { DebugLinkState, MessageType } from '@keepkey/device-protocol/lib/messages_pb'
 import { existsSync, realpathSync } from 'node:fs'
 import { homedir, setPriority } from 'node:os'
@@ -26,9 +26,20 @@ const SAVE_MS = 10_000
 const LOOK_MS = 5_000
 /** Silence from an emulator that is working, not waiting for a person. */
 const WORK_MS = 120_000
-/** An unanswered prompt is declined, so a script that died does not hold its emulator.
- *  hdwallet gives up on the whole device after 5 minutes; this comes first. */
+/** hdwallet's own limit for an answer, off. It is 5 seconds for many calls, and after three wrong
+ *  PINs the firmware counts to 8 before it says anything. It also runs on while a Mac sleeps, and
+ *  then hdwallet uses the device no more. watch() ends an emulator that is silent. */
+const NEVER = 2 ** 31 - 1
+/** After wrong PINs the firmware counts down on its screen before it asks again, twice as long each
+ *  time: 34 minutes after eleven. One that only draws for longer than this is stuck. */
+const DRAWS_MS = 40 * 60_000
+/** An unanswered prompt is declined, so a script that died does not hold its emulator. */
 const PROMPT_MS = 4 * 60_000
+/** Firmware up to 7.17 spins while a page waits: a whole core for each emulator. Once its
+ *  screen has been still for this long it is frozen, and woken by whatever is sent next. */
+const STILL_MS = 1500
+/** The reports of the largest answer, 64 KiB. */
+const MOST_REPORTS = 1041
 const ID = /^[a-z0-9][a-z0-9-]{0,31}$/
 const CONFINE = '/usr/bin/sandbox-exec'
 const PROMPTS: Record<number, SwarmPrompt['kind']> = {
@@ -39,7 +50,7 @@ const PROMPTS: Record<number, SwarmPrompt['kind']> = {
 
 /** `status` is the HTTP status the API answers with. */
 export class SwarmError extends Error {
-  constructor(readonly status: 400 | 404 | 409 | 502 | 504, message: string) { super(message) }
+  constructor(readonly status: 400 | 404 | 409 | 502, message: string) { super(message) }
 }
 
 /** Where saved swarm wallets live. Never the folder of the owner's own emulator wallets. */
@@ -60,6 +71,21 @@ function report(type: number, body: number[] = []): Uint8Array {
   const data = new Uint8Array(64)
   data.set([0x3f, 0x23, 0x23, type >> 8, type & 0xff, 0, 0, 0, body.length, ...body])
   return data
+}
+
+/** These two take recovery words, and a swarm wallet gets those from Desktop only. */
+const TAKES_WORDS: number[] = [MessageType.MESSAGETYPE_LOADDEVICE, MessageType.MESSAGETYPE_RECOVERYDEVICE]
+const NO_WORDS = 'A swarm wallet gets its recovery phrase from Desktop.'
+/** When the firmware refuses a message (one it does not know, or over 64 KiB), it takes every report
+ *  that is left of it for a new message. One of those two could hide there, or a yes to a page nobody saw. */
+function checkBody(body: Uint8Array) {
+  if (body.length > 0x10000) throw new Error('A message is at most 64 KiB.')
+  for (let at = 55; at < body.length; at += 63) {
+    if (body[at] !== 0x23 || body[at + 1] !== 0x23) continue
+    const type = body[at + 2] << 8 | body[at + 3]
+    if (TAKES_WORDS.includes(type)) throw new Error(NO_WORDS)
+    if (type === MessageType.MESSAGETYPE_DEBUGLINKDECISION) throw new Error('A message cannot answer a page.')
+  }
 }
 
 interface Message { type: number; body: Uint8Array }
@@ -97,8 +123,9 @@ class Pipe implements TransportDelegate {
     const reader = this.reader
     this.reader = undefined
     if (reader) reader.resolve(data)
-    else this.inbox.push(data)
+    else if (this.inbox.push(data) > MOST_REPORTS) throw new Error('It sent more than one answer can hold.')
   }
+  clear() { this.inbox.length = 0 }
   end(error: Error) {
     this.ended ??= error
     this.reader?.reject(this.ended)
@@ -135,10 +162,23 @@ interface Running extends Omit<SwarmInstance, 'screen' | 'prompt'> {
   wallet?: KeepKeyHDWallet
   /** Loading the seed of a new wallet: Desktop answers that page itself. */
   settingUp?: boolean
+  /** hdwallet is waiting for an answer. At any other time nobody has asked for what comes. */
+  calling: boolean
+  /** The device's own Failure message, when that is how it answered hdwallet's last message. */
+  said?: { code?: number; message?: string }
+  /** The last prompt was declined, so a refusal is no news. */
+  declined?: boolean
   timer?: ReturnType<typeof setTimeout>
+  /** When it last showed that it is at work, and when it last answered. */
+  heard: number
+  answered: number
+  still?: ReturnType<typeof setTimeout>
+  frozen?: boolean
   release: () => void
-  image?: (flash: Uint8Array | undefined) => void
-  looking?: (state: DebugLinkState) => void
+  /** Set while a save waits for the image. */
+  image?: ReturnType<typeof Promise.withResolvers<Uint8Array | undefined>>
+  /** One for each question on the debug pipe. They are answered in order. */
+  looks: ((state?: DebugLinkState) => void)[]
   up: ReturnType<typeof Promise.withResolvers<void>>
   gone: ReturnType<typeof Promise.withResolvers<never>>
   ending?: Promise<void>
@@ -186,7 +226,7 @@ export class EmulatorSwarm {
     const library = this.deps.library(build)
     const it: Running = {
       id, boot: ++this.boots, state: 'starting', build, autoApprove: options.autoApprove === true, confined: false,
-      pages: [], reports: [new Reports(), new Reports()], release: this.deps.store.lock(id),
+      pages: [], reports: [new Reports(), new Reports()], calling: true, heard: 0, answered: 0, looks: [], release: this.deps.store.lock(id),
       up: Promise.withResolvers(), gone: Promise.withResolvers(),
       pipe: new Pipe(id, data => this.write(it, 0, data)),
     }
@@ -195,13 +235,26 @@ export class EmulatorSwarm {
     try {
       const flash = this.deps.store.load(id) ?? new Uint8Array(FLASH_SIZE).fill(0xff)
       this.spawn(it, library)
-      it.child!.send({ t: 'boot', library: library.path, sha256: library.sha256, flash })
+      this.tell(it, { t: 'boot', library: realpathSync(library.path), sha256: library.sha256, flash }) // confined, it cannot follow a link at home
       flash.fill(0)
       this.watch(it, START_MS)
       await Promise.race([it.up.promise, it.gone.promise])
-      const wallet = it.wallet = create(await Transport.create(new core.Keyring(), it.pipe)) as unknown as KeepKeyHDWallet
+      this.watch(it, START_MS)
+      const transport = await Transport.create(new core.Keyring(), it.pipe)
+      const send = transport.call.bind(transport) as (type: number, message: any, options?: object) => Promise<any>
+      transport.call = async (type: number, message: any, options?: object) => { // everything hdwallet sends
+        it.said = undefined
+        checkBody(message.serializeBinary())
+        return send(type, message, { ...options, msgTimeout: NEVER })
+      }
+      const read = transport.readResponse.bind(transport)
+      transport.readResponse = debugLink => read(debugLink, NEVER) // after a PIN or a passphrase it takes 5 minutes, whatever the call says
+      transport.on(core.Events.FAILURE, (event: core.Event) => { it.said = event.message })
+      const wallet = it.wallet = create(transport) as unknown as KeepKeyHDWallet
       let features = await Promise.race([wallet.initialize(), it.gone.promise])
       if (!features.initialized) {
+        // Wiped, or an older firmware that cannot read it. New words would be saved over the wallet.
+        if (saved.includes(id)) throw new SwarmError(409, `This firmware finds no wallet in ${id}. Start it with the firmware that made it, or erase it first.`)
         it.settingUp = true
         const mnemonic = seed === 'random' ? bip39.generateMnemonic(128) : SWARM_TEST_SEEDS[seed]
         await Promise.race([wallet.loadDevice({ mnemonic, label: id }), it.gone.promise])
@@ -211,6 +264,7 @@ export class EmulatorSwarm {
       }
       it.firmware = `${features.majorVersion}.${features.minorVersion}.${features.patchVersion}`
       this.rest(it)
+      it.calling = false
       it.state = 'ready'
       return view(it)
     } catch (error) {
@@ -241,7 +295,7 @@ export class EmulatorSwarm {
   /** One hdwallet call. It ends when the device has answered, and says what every page showed. */
   async call(id: string, boot: number, method: string, params: unknown[] = []): Promise<SwarmReply> {
     const it = this.find(id, boot)
-    if (typeof method !== 'string' || !CALLS.test(method)) throw new SwarmError(400, `There is no wallet call ${String(method).slice(0, 40)}.`)
+    if (typeof method !== 'string' || !CALLS.test(method) || (it.wallet && typeof (it.wallet as any)[method] !== 'function')) throw new SwarmError(400, `There is no wallet call ${String(method).slice(0, 40)}.`)
     if (!Array.isArray(params)) throw new SwarmError(400, 'params is a list.')
     return this.run(it, () => (it.wallet as any)[method](...params))
   }
@@ -250,11 +304,13 @@ export class EmulatorSwarm {
   async wire(id: string, boot: number, type: number, data: Uint8Array): Promise<SwarmReply> {
     const it = this.find(id, boot)
     if (!Number.isInteger(type) || type < 0 || type > 0xffff || data.length > 0x10000) throw new SwarmError(400, 'A message is a type from 0 to 65535 and up to 64 KiB.')
+    if (TAKES_WORDS.includes(type)) throw new SwarmError(400, NO_WORDS)
     return this.run(it, async () => {
       it.last = undefined
-      try { await it.wallet!.transport.call(type, { serializeBinary: () => data, toObject: () => ({}) } as any, { msgTimeout: core.LONG_TIMEOUT }) } catch (error) {
+      // Without hdwallet's lock: it hands a cancel on to the next call, and run() lets in only one anyway.
+      try { await it.wallet!.transport.call(type, { serializeBinary: () => data, toObject: () => ({}) } as any, { omitLock: true }) } catch (error) {
         // hdwallet reports an answer it has no name for as a failure. Here it is just an answer.
-        if (error instanceof TransportTimeoutError || !it.last || (it.last as Message).type === MessageType.MESSAGETYPE_FAILURE) throw error
+        if (!it.last || (it.last as Message).type === MessageType.MESSAGETYPE_FAILURE) throw error
       }
       return { type: it.last!.type, data: it.last!.body }
     })
@@ -272,11 +328,14 @@ export class EmulatorSwarm {
     if (reply.approved === false) return this.decline(it, now)
     const text = now.kind === 'pin' ? reply.pin : reply.passphrase
     if (typeof text !== 'string' || (now.kind === 'pin' && !/^[1-9]{1,9}$/.test(text))) throw new SwarmError(400, now.kind === 'pin' ? 'A PIN is 1 to 9 digits, without 0.' : 'passphrase is text.')
+    // A waiting firmware takes only messages of one report.
+    if (now.kind === 'passphrase' && Buffer.byteLength(text) > 50) throw new SwarmError(400, 'A passphrase is at most 50 characters, fewer with accents or emoji.')
     it.prompt = undefined // claimed: a second answer finds nothing to answer
+    it.declined = false
     this.watch(it)
     if (now.kind === 'passphrase') return it.wallet!.sendPassphrase(text)
     // The device wants positions on its scrambled pad. The person knows digits.
-    const pad = (await this.look(it))?.getMatrix() ?? ''
+    const pad = (await this.look(it, LOOK_MS))?.getMatrix() ?? ''
     if (pad.length !== 9) return this.fail(it, 'It did not say how its PIN pad is laid out.')
     await it.wallet!.sendPin([...text].map(digit => pad.indexOf(digit) + 1).join(''))
   }
@@ -299,6 +358,12 @@ export class EmulatorSwarm {
     if (it.state === 'failed') throw new SwarmError(502, `${it.id}: ${it.error}`)
     if (it.state !== 'ready') throw new SwarmError(409, `${it.id} is ${it.state}.`)
     it.state = 'busy'
+    it.pipe.clear()
+    it.calling = true
+    it.gone = Promise.withResolvers() // it keeps all that ever waited for it, replies too, so one for each call
+    it.gone.promise.catch(() => {})
+    it.said = it.refusal = undefined
+    it.declined = false
     const pages = it.pages = []
     this.watch(it)
     let reply: SwarmReply
@@ -306,15 +371,24 @@ export class EmulatorSwarm {
       reply = { ok: true, result: await Promise.race([work(), it.gone.promise]), pages }
     } catch (error) {
       if (error instanceof SwarmError) throw error
-      // hdwallet will not use a device again once it has given up on it.
-      if (error instanceof TransportTimeoutError) { this.fail(it, 'It stopped answering.'); throw new SwarmError(504, `${it.id}: ${it.error}`) }
       reply = { ok: false, error: refusal(error), pages }
+      const said = it.said as Running['said']
+      if (said) { // hdwallet leaves the device's own words out of some errors
+        reply.error = { code: said.code, message: said.message || reply.error.message }
+        if (!it.declined) it.refusal = reply.error.message
+      }
     }
     it.prompt = undefined
-    // The device has answered, so the caller gets that answer even if saving then goes wrong.
-    try { await this.save(it) } catch (error) { this.fail(it, `Its wallet could not be saved: ${refusal(error).message}`) }
-    this.rest(it)
-    if (it.state === 'busy') it.state = 'ready'
+    it.calling = false
+    // The device has answered, so the caller gets that answer even if what follows goes wrong.
+    try {
+      // To some messages the firmware answers more than once. It takes all of the main pipe before
+      // the debug pipe, so when it answers there it has said the rest, and hear() has dropped it.
+      this.watch(it, SAVE_MS)
+      if (it.state === 'busy') await this.look(it)
+      if (it.state === 'busy') await this.save(it)
+    } catch (error) { if (it.state === 'busy') this.fail(it, `Its wallet could not be saved: ${refusal(error).message}`) }
+    if (it.state === 'busy') { this.rest(it); it.state = 'ready' }
     return reply
   }
 
@@ -325,19 +399,21 @@ export class EmulatorSwarm {
     if (kind === 'button') {
       // The firmware takes one message, draws, then takes the next (confirm_sm.c), so only
       // its second answer is sure to describe the page it has just asked about.
-      await this.look(it)
-      const page = await this.look(it)
+      await this.look(it, LOOK_MS)
+      const page = await this.look(it, LOOK_MS)
       if (it.prompt !== prompt) return // the call has ended
       prompt.title = page?.getConfirmTitle() ?? ''
       prompt.body = page?.getConfirmBody() ?? ''
     }
     prompt.shown = true
     if (kind === 'button' && (it.settingUp || it.autoApprove)) this.press(it, prompt, true)
+    else this.freezeWhenStill(it)
   }
 
   private press(it: Running, prompt: SwarmPrompt, approved: boolean) {
     if (it.prompt !== prompt) return
     it.prompt = undefined
+    it.declined = !approved
     it.pages.push({ title: prompt.title, body: prompt.body, approved })
     this.watch(it)
     this.write(it, 1, report(MessageType.MESSAGETYPE_DEBUGLINKDECISION, [0x08, approved ? 1 : 0]))
@@ -347,30 +423,48 @@ export class EmulatorSwarm {
   private async decline(it: Running, prompt: SwarmPrompt) {
     if (it.prompt !== prompt) return
     it.prompt = undefined
+    it.declined = true
     this.watch(it)
     await it.wallet!.cancel()
   }
 
-  /** What the emulator says is on its screen. Undefined when it does not answer. */
-  private look(it: Running): Promise<DebugLinkState | undefined> {
+  /** What the emulator says is on its screen. Undefined when it has not answered after `ms`, or is gone. */
+  private look(it: Running, ms?: number): Promise<DebugLinkState | undefined> {
     return new Promise(resolve => {
-      it.looking = resolve
-      setTimeout(resolve, LOOK_MS, undefined)
+      it.looks.push(resolve)
+      if (ms) setTimeout(resolve, ms, undefined)
       this.write(it, 1, report(MessageType.MESSAGETYPE_DEBUGLINKGETSTATE))
     })
   }
 
   private write(it: Running, iface: 0 | 1, data: Uint8Array) {
-    try { it.child!.send({ t: 'write', iface, data }) } catch (error) { this.fail(it, `Its pipe is closed: ${(error as Error).message}`) }
+    try { this.tell(it, { t: 'write', iface, data }) } catch (error) { this.fail(it, `Its pipe is closed: ${(error as Error).message}`) }
+  }
+
+  /** Every order to the child. A frozen one is woken first. */
+  private tell(it: Running, order: object) {
+    clearTimeout(it.still)
+    if (it.frozen) { process.kill(it.child!.pid, 'SIGCONT'); it.frozen = false }
+    it.child!.send(order)
+  }
+  // process.kill, not child.kill: Bun's own sends Linux signal numbers, and on a Mac those mean the reverse.
+  private freezeWhenStill(it: Running) {
+    if (process.platform !== 'darwin' || !it.prompt?.shown) return
+    clearTimeout(it.still)
+    it.still = setTimeout(() => { try { process.kill(it.child!.pid, 'SIGSTOP'); it.frozen = true } catch { /* it has just ended */ } }, STILL_MS)
   }
 
   private spawn(it: Running, library: SwarmLibrary) {
     const command = [process.execPath, '--no-install', '--no-env-file', this.deps.childFile]
     it.confined = existsSync(CONFINE)
+    if (!it.confined && process.platform === 'darwin') throw new SwarmError(502, `This Mac has no ${CONFINE}, which keeps an emulator away from your files. Nothing was started.`)
     it.child = Bun.spawn(it.confined ? [CONFINE, '-p', confinement(command[0], this.deps.childFile, library.path), ...command] : command, {
       cwd: '/', env: { PATH: '/usr/bin:/bin' }, stdio: ['ignore', 'ignore', 'ignore'], serialization: 'advanced',
       ipc: message => { try { this.hear(it, message) } catch (error) { this.fail(it, (error as Error).message) } },
-      onExit: (_child, code, signal) => { if (it.state !== 'stopping') this.fail(it, `It closed (${signal ?? code}).`) },
+      onExit: (_child, code, signal) => {
+        if (it.state !== 'stopping') this.fail(it, `It closed (${signal ?? code}).`)
+        it.image?.reject(new Error('it closed first'))
+      },
     })
     try { setPriority(it.child.pid, 10) } catch { /* it has ended already */ } // the window comes first
   }
@@ -378,37 +472,47 @@ export class EmulatorSwarm {
   /** The child runs firmware someone picked, so nothing it says is taken on trust. */
   private hear(it: Running, message: any) {
     if (this.all.get(it.id) !== it || it.state === 'failed') return
-    if (!it.prompt) it.timer?.refresh()
     if (message.t === 'read') {
+      if (message.iface !== 0 && message.iface !== 1) throw new Error('It named a pipe that does not exist.')
       const whole = it.reports[message.iface as 0 | 1].push(bytes(message.data, 64))
       if (message.iface === 1) {
-        if (whole?.type === MessageType.MESSAGETYPE_DEBUGLINKSTATE) it.looking?.(DebugLinkState.deserializeBinary(whole.body))
+        if (whole?.type === MessageType.MESSAGETYPE_DEBUGLINKSTATE) it.looks.shift()?.(DebugLinkState.deserializeBinary(whole.body))
         return
       }
+      this.alive(it, it.calling)
+      if (!it.calling) return
       if (whole) it.last = whole
       it.pipe.receive(message.data)
       if (whole && PROMPTS[whole.type]) void this.ask(it, PROMPTS[whole.type])
-    } else if (message.t === 'screen') it.screen = bytes(message.data, 2048)
+    } else if (message.t === 'screen') {
+      it.screen = bytes(message.data, 2048)
+      if (it.state === 'busy' && it.calling) this.alive(it)
+      this.freezeWhenStill(it)
+    }
     // After a stop only the last image counts; a save that was under way is older.
-    else if (message.t === 'flash') { if (it.state !== 'stopping' || message.last) it.image?.(message.data && bytes(message.data, FLASH_SIZE)) }
+    else if (message.t === 'flash') { if (it.state !== 'stopping' || message.last) { it.image?.resolve(message.data && bytes(message.data, FLASH_SIZE)); it.image = undefined } }
     else if (message.t === 'up') it.up.resolve()
-    else if (message.t === 'error') this.fail(it, String(message.message).slice(0, 200))
+    else if (message.t === 'error') this.fail(it, String(message.message).slice(0, 1000)) // why a library does not load comes after its path, up to four times
   }
 
   /** Ask for the image, and keep it if it changed. */
   private async save(it: Running, order: 'save' | 'stop' = 'save') {
     this.watch(it, SAVE_MS)
-    const image = new Promise<Uint8Array | undefined>(resolve => { it.image = resolve })
-    it.child!.send({ t: order })
-    const flash = await Promise.race([image, it.child!.exited.then(() => { throw new Error('it closed first') })])
-    if (!flash) return
-    this.deps.store.save(it.id, flash)
-    flash.fill(0)
+    const overtaken = it.image, image = it.image = Promise.withResolvers<Uint8Array | undefined>()
+    try {
+      this.tell(it, { t: order })
+      const flash = await image.promise
+      if (!flash) return
+      this.deps.store.save(it.id, flash)
+      flash.fill(0)
+    } finally { overtaken?.reject(new SwarmError(409, `${it.id} was stopped.`)) } // a start or a call was being saved when the stop came
   }
 
   private async end(it: Running) {
     if (it.state !== 'failed') {
       it.state = 'stopping'
+      it.prompt = undefined // too late to answer
+      it.calling = false // and to ask: a page would get its own time
       it.gone.reject(new SwarmError(409, `${it.id} was stopped.`))
       try { await this.save(it, 'stop') } catch (error) { console.warn(`[swarm] ${it.id} stopped without a last save:`, refusal(error).message) }
     }
@@ -416,10 +520,24 @@ export class EmulatorSwarm {
     if (this.all.get(it.id) === it) this.all.delete(it.id)
   }
 
-  private rest(it: Running) { clearTimeout(it.timer); it.timer = undefined }
+  private rest(it: Running) { clearTimeout(it.timer) }
+  /** `late` comes after this long without a sign of life. setTimeout also counts the time a Mac sleeps, performance.now() does not. */
   private watch(it: Running, ms = this.deps.workMs ?? WORK_MS, late: () => unknown = () => this.fail(it, 'It stopped answering.')) {
     this.rest(it)
-    it.timer = setTimeout(late, ms)
+    it.heard = it.answered = performance.now()
+    const check = () => {
+      const left = it.heard + ms - performance.now()
+      if (left > 0) it.timer = setTimeout(check, left)
+      else late()
+    }
+    check()
+  }
+  /** A sign of life. A prompt and a stop have their time, whatever it says meanwhile. */
+  private alive(it: Running, answered = false) {
+    if (it.prompt || it.state === 'stopping') return
+    const now = performance.now()
+    if (answered) it.answered = now
+    if (now - it.answered < DRAWS_MS) it.heard = now
   }
 
   private fail(it: Running, why: string) {
@@ -432,8 +550,10 @@ export class EmulatorSwarm {
   }
   private kill(it: Running) {
     this.rest(it)
+    clearTimeout(it.still)
     it.prompt = undefined
     it.pipe.end(new Error('The emulator is not running.'))
+    for (const answer of it.looks) answer()
     it.child?.kill('SIGKILL')
     it.release()
     it.release = () => {}
@@ -441,8 +561,8 @@ export class EmulatorSwarm {
 }
 
 function view(it: Running): SwarmInstance {
-  const { id, boot, state, error, firmware, build, autoApprove, confined, prompt, screen } = it
-  return { id, boot, state, ...(error && { error }), ...(firmware && { firmware }), build, autoApprove, confined,
+  const { id, boot, state, error, refusal, firmware, build, autoApprove, confined, prompt, screen } = it
+  return { id, boot, state, ...(error && { error }), ...(refusal && { refusal }), ...(firmware && { firmware }), build, autoApprove, confined,
     prompt: prompt?.shown ? { id: prompt.id, kind: prompt.kind, title: prompt.title, body: prompt.body } : null,
     screen: screen ? Buffer.from(screen).toString('base64') : null }
 }
@@ -459,13 +579,12 @@ function refusal(error: any): { code?: number; message: string } {
   return { message: String(said || error?.name || error) }
 }
 
-/** macOS: what one emulator may do. At home it may read its library, this app's Bun and its
- *  own program, and list the folder that program is in (Bun looks it up there). */
+/** macOS: what one emulator may do. Under /Users and on other disks it may read its library, this app's
+ *  Bun and its own program, and list the folder that program is in (Bun looks it up there). */
 export function confinement(bun: string, childFile: string, library: string): string {
   const path = (value: string) => JSON.stringify(realpathSync(value))
   return `(version 1)(allow default)
-(deny network*)(deny file-write*)(deny process-fork)(deny process-exec*)(allow process-exec (literal ${path(bun)}))
-(deny file-read-data (subpath ${path(homedir())}))
-(allow file-read-data (literal ${path(bun)}) (literal ${path(dirname(childFile))}) (literal ${path(childFile)}) (literal ${path(library)}))
-(deny mach-lookup (global-name "com.apple.SecurityServer") (global-name "com.apple.securityd.xpc"))`
+(deny network*)(deny mach-lookup)(deny signal)(deny file-write*)(deny process-fork)(deny process-exec*)(allow process-exec (literal ${path(bun)}))
+(deny file-read* (subpath "/Users") (subpath "/Volumes") (subpath ${path(homedir())}))
+(allow file-read* (literal ${path(bun)}) (literal ${path(dirname(childFile))}) (literal ${path(childFile)}) (literal ${path(library)}))`
 }
