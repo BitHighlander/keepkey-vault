@@ -5,7 +5,7 @@ no cost while they wait. Off by default.
 
 | Phase | State |
 |---|---|
-| 1. Stop the CPU spin in the firmware | on fork alpha since 2026-12-23 (`60b53035d`); reaches Desktop with the next certified emulator |
+| 1. Stop the CPU spin in the firmware | done, bundled since certified alpha `8a18e31ac` (2026-12-26) |
 | 2. The main window's emulator in a process of its own | done, branch `feat/emulator-own-process`; not yet run on Windows or on a wallet that holds money |
 | 3. Swarm manager and API | done, branch `feat/emulator-swarm` |
 | 4. Grid of live screens | done, same branch |
@@ -71,7 +71,7 @@ swarm answer '{"id":"swarm-1","boot":1787…,"prompt":4,"approved":true}'
 
 ## What it costs
 
-M4 Max, the firmware bundled today, which still spins (2026-12-25):
+M4 Max. The swarm rows were measured with firmware that still spins (2026-12-25):
 
 | | CPU | Memory | Time |
 |---|---|---|---|
@@ -79,11 +79,12 @@ M4 Max, the firmware bundled today, which still spins (2026-12-25):
 | 32 waiting on a page | 0.0% (was a whole core each) | 1.3 GB | |
 | Start 32 | | | 0.7 s |
 | Approve all 32, all signed | | | 0.3 s |
+| One waiting on a page, never frozen | 3% of a core (was 104%) | 2.5 MB more | |
 
 Firmware without phase 1 spins while a page waits. Desktop freezes such an emulator
 (`SIGSTOP`) once its screen has been still for 1.5 s and wakes it to answer, so this
-works with every firmware build. Phase 1 is still needed for the main window's emulator,
-which is never frozen, and on Windows, where nothing is.
+works with every firmware build. The main window's emulator is never frozen, and on Windows
+nothing is: there the bundled firmware's own waiting (phase 1) keeps the core free.
 
 `bench.c` measures one library without Desktop:
 `cc -O2 bench.c -o bench && ./bench ./libkkemu.dylib confirm 6`
