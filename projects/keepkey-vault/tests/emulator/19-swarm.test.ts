@@ -383,7 +383,9 @@ describe('emulator swarm', () => {
     if (process.platform === 'darwin' && process.arch === 'arm64') { // and here after four
       copyFileSync(library.path, text)
       Bun.spawnSync(['/usr/bin/codesign', '--remove-signature', text])
-      await expect(swarm({ library: () => chosen(text) }).start()).rejects.toThrow(/unsigned library/)
+      const loads = Bun.spawnSync([process.execPath, '-e', `import { dlopen } from 'bun:ffi'; dlopen(${JSON.stringify(text)}, { kkemu_init: {} })`]).success
+      if (loads) console.warn('this Mac runs unsigned code: no refusal to show') // GitHub's do
+      else await expect(swarm({ library: () => chosen(text) }).start()).rejects.toThrow(/unsigned library/)
     }
   }, 60_000)
 
