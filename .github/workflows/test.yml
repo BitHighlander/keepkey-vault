@@ -296,6 +296,10 @@ jobs:
         working-directory: projects/keepkey-vault
         run: bun test src/bun/emulator-window-lifecycle.test.ts
 
+      - name: The main window's emulator in its own process
+        if: runner.os == 'macOS'
+        run: make test-emu-process KK_EMU_DYLIB="$PWD/projects/keepkey-vault/emulator-bundle/libkkemu.dylib"
+
       - name: Many emulators at once on the certified emulator
         if: runner.os == 'macOS'
         run: make test-emu-swarm KK_EMU_DYLIB="$PWD/projects/keepkey-vault/emulator-bundle/libkkemu.dylib"

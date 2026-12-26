@@ -22,6 +22,7 @@ import type { ClearSignEvent } from '../shared/types'
 import { createHash } from 'crypto'
 import { networkInterfaces } from 'os'
 import { decodeEIP712 } from './eip712-decoder'
+import { refuseWhileSeedLoads } from './emulator-session'
 import { addSeaportCreatorFee } from './seaport-creator-fee'
 import { addSeaportItemContracts } from './seaport-item-contracts'
 import { attachErc7730TypedDefinition, normalizeEvmChainId, recognizedTypedDataSpender, applyTypedDataSigningGate } from './evm-signing-preview'
@@ -5590,6 +5591,7 @@ export function startRestApi(engine: EngineController, auth: AuthStore, port = 1
         if (path === '/system/wipe-device' && method === 'POST') {
           auth.requireAuth(req)
           await requireWallet(engine, { whileLocked: true })
+          if (engine.isEmulator) refuseWhileSeedLoads()
           const outcome = await engine.wipeDevice()
           featuresCache = null
           if (outcome === 'deferred') return json({ error: WIPE_AFTER_REPLUG_MESSAGE }, 500)

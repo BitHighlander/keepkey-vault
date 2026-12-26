@@ -635,13 +635,14 @@ export type VaultRPCSchema = {
       /** Bring the running emulator's window to the front, or reopen it if it was closed. */
       emulatorShowWindow: { params: void; response: { window: 'focused' | 'reopened' } }
       emulatorListWallets: { params: void; response: EmulatorWalletInfo[] }
+      /** Wipes the wallet that is running, which must be the one named, and loads this phrase. */
       emulatorImportWallet: { params: { name: string; mnemonic: string; label?: string }; response: EmulatorStatus }
       /** buildId: omitted keeps the selected build; null is the bundled library. */
       emulatorSwitchWallet: { params: { name: string; buildId?: string | null }; response: EmulatorStatus }
       /** Store a content-addressed emulator build, then select it for the next start. */
       emulatorInstallDylib: { params: { data: string }; response: { path: string; size: number; buildId: string; emulatorEnabled: boolean } }
-      /** Wipes the active flash and loads a freshly generated mnemonic. */
-      emulatorCreateWallet: { params: { wordCount?: 12 | 18 | 24 }; response: { seedDisplayed: true } }
+      /** Loads a freshly generated mnemonic into the wallet that is running. One that holds a seed goes only if `replaces` names it. */
+      emulatorCreateWallet: { params: { wordCount?: 12 | 18 | 24; replaces?: string }; response: { seedDisplayed: true } }
       emulatorGetMnemonic: { params: void; response: string | null }
       /** Emulator-only: display live recovery words in its window; no words in the RPC reply. */
       emulatorRevealSeed: { params: void; response: { seedDisplayed: true; flashName: string } }

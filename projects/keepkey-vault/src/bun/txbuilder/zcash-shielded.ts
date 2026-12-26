@@ -33,8 +33,8 @@ export interface ShieldedSendParams {
  * Optional wrapper around the device-signing call. When the emulator is the
  * active transport, the caller passes a function that pops the user-approval
  * UI and pre-writes ButtonAck + DebugLinkDecision into the firmware's confirm
- * loop. Without this on the emulator, the firmware busy-loops in
- * confirm_helper() and the watchdog SIGKILLs the bun process.
+ * loop. Without this on the emulator, the firmware waits in
+ * confirm_helper() for a press that nobody can make.
  */
 export type DeviceSignWrap = <T>(fn: () => Promise<T>) => Promise<T>
 

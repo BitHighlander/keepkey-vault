@@ -1,10 +1,10 @@
 /**
- * Emulator Transport — bridges FFI emuRead/emuWrite into hdwallet's
+ * Emulator Transport — bridges emuRead/emuWrite into hdwallet's
  * TransportDelegate interface so the engine can treat the emulator
  * exactly like a physical KeepKey device.
  *
  * Architecture:
- *   emulator.ts (FFI) → emuWrite / emuRead
+ *   emulator.ts (the emulator's own process) → emuWrite / emuRead
  *       ↕
  *   EmulatorTransportDelegate (this file) — implements TransportDelegate
  *       ↕
@@ -18,8 +18,7 @@ const TAG = '[emu-transport]'
 // Poll interval for non-blocking emuRead (ms)
 const READ_POLL_MS = 5
 // No read deadline of its own. A read ends when its connection is disconnected or
-// the emulator it belongs to stops (closedReason), and the FFI watchdog covers a
-// hung library. Callers own deadlines: hdwallet bounds each reply and on expiry
+// the emulator it belongs to stops or crashes (closedReason). Callers own deadlines: hdwallet bounds each reply and on expiry
 // quarantines the transport and disconnects us, which ends the read. A deadline
 // here ended reads the caller still wanted: the wrong-PIN countdown (2^fails s,
 // 512 s at 9 fails) outlasted it, and the next request then went into a firmware
@@ -57,11 +56,11 @@ export class EmulatorTransportDelegate implements TransportDelegate {
 
   async connect(): Promise<void> {
     const status = getEmulatorStatus()
-    if (status.state !== 'running') {
+    this.instance = getEmulatorInstance()
+    if (status.state !== 'running' || !this.instance) { // 0 while it stops
       throw new Error('Emulator is not running — call initEmulator() first')
     }
     this.connected = true
-    this.instance = getEmulatorInstance()
     console.log(`${TAG} Connected (device: ${this.deviceId})`)
   }
 

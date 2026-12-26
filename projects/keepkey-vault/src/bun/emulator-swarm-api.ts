@@ -2,11 +2,10 @@
  * This Desktop's one swarm: its switch, and the requests the API and the window may make.
  * Nothing here touches the connected KeepKey or the owner's own emulator wallets.
  */
-import { existsSync } from 'node:fs'
-import { join } from 'node:path'
 import { EMULATOR_SWARM_DISABLED, EMULATOR_SWARM_SETTING } from '../shared/emulator-swarm'
 import { HttpError } from './auth'
 import { getSetting } from './db'
+import { emulatorChildFile } from './emulator-process'
 import { EmulatorSwarm, SwarmError } from './emulator-swarm'
 import { swarmLibrary, swarmStore } from './emulator-swarm-store'
 
@@ -17,10 +16,8 @@ export async function stopSwarm() { await swarm?.stopAll() }
 export function killSwarm() { swarm?.killAll() }
 
 function open(): EmulatorSwarm {
-  // A packaged app keeps the emulator's program beside its library; a checkout has it here.
-  const packaged = join(import.meta.dir, '../emulator/child.ts')
   return swarm ??= new EmulatorSwarm({
-    childFile: existsSync(packaged) ? packaged : join(import.meta.dir, 'emulator-child.ts'),
+    childFile: emulatorChildFile(),
     store: swarmStore(),
     library: build => swarmLibrary(import.meta.dir, build),
   })

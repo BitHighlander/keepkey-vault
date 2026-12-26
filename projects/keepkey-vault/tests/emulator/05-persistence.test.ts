@@ -11,7 +11,11 @@
  * Layer 2 verifies the app's encrypt/decrypt round-trip is lossless.
  */
 import { describe, test, expect, afterAll } from 'bun:test'
-import { EmuHarness, TEST_MNEMONIC } from './harness'
+import { DYLIB_PATH, EmuHarness, TEST_MNEMONIC } from './harness'
+import { inOwnHome } from './own-home'
+
+process.env.KK_EMU_DYLIB ||= DYLIB_PATH // its own home has none
+const own = inOwnHome(import.meta.path) // away from the wallets and the Keychain key of whoever runs this
 
 // ── Layer 1: Raw flash buffer persistence ────────────────────────────
 
@@ -97,7 +101,7 @@ describe('Raw Flash Persistence', () => {
 
 // ── Layer 2: Keychain encrypt/decrypt round-trip ─────────────────────
 
-describe('Keychain Flash Round-Trip (macOS only)', () => {
+describe.skipIf(!own)('Keychain Flash Round-Trip (macOS only)', () => {
   const h = new EmuHarness()
 
   afterAll(() => h.shutdown())

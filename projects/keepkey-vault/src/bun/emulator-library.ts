@@ -2,7 +2,6 @@ import { existsSync, readFileSync, readdirSync, writeFileSync, mkdirSync, unlink
 import { homedir } from 'os'
 import { alphaEmulatorBuild, ALPHA_LABEL, ALPHA_SHA256 } from './alpha-emulator'
 import { join, resolve } from 'path'
-import { dlopen, FFIType } from 'bun:ffi'
 import { secp256k1 } from '@noble/curves/secp256k1'
 import { validateFlashName } from './emulator-keychain'
 import { bundledMoneroEmulatorBuilds, isMoneroEmulatorEnabled, moneroEmulatorManifestFor, REVIEWED_MONERO_SIGNING_SHA256 } from './monero-emulator'
@@ -80,7 +79,12 @@ export function resolveEmulatorWalletName(options: {
   return options.buildId ? emulatorBuildFlashName(options.buildId) : 'default'
 }
 
+/** The build that a start tries. Until it runs the wallet the saved selection stays: whatever ends Desktop first, the next start is on the old one. */
+let trying: { id: string | null } | undefined
+export function tryEmulatorBuild(id?: string | null): void { trying = id === undefined ? undefined : { id } }
+
 export function selectedEmulatorBuild(home = homedir()): string | null {
+  if (trying) return trying.id
   try {
     const id = readFileSync(join(emulatorBuildDir(home), 'selected'), 'utf8').trim()
     return emulatorBuildId(id)
@@ -90,7 +94,9 @@ export function selectedEmulatorBuild(home = homedir()): string | null {
 export function selectEmulatorBuild(id: string, home = homedir()): void {
   emulatorBuildId(id)
   mkdirSync(emulatorBuildDir(home), { recursive: true, mode: 0o700 })
-  writeFileSync(join(emulatorBuildDir(home), 'selected'), `${id}\n`, { mode: 0o600 })
+  const temporary = join(emulatorBuildDir(home), `selected.tmp-${process.pid}`)
+  writeFileSync(temporary, `${id}\n`, { mode: 0o600 })
+  renameSync(temporary, join(emulatorBuildDir(home), 'selected'))
 }
 
 export function clearSelectedEmulatorBuild(home = homedir()): void {
@@ -252,19 +258,4 @@ export function emulatorClearSignTestRoot(env: Record<string, string | undefined
     return undefined
   }
   return key.toLowerCase()
-}
-
-/**
- * Whether this emulator library reads KK_CLEARSIGN_TEST_ROOT at all: only a
- * DEBUG_LINK multi-coin build exports the loader kkemu_init calls
- * (clearsign_root_load_test_root_from_env). The bundled and installed
- * libraries do not, and keep trusting only their compiled-in root.
- */
-export function libraryReadsClearSignTestRoot(path: string): boolean {
-  try {
-    dlopen(path, { clearsign_root_load_test_root_from_env: { args: [], returns: FFIType.bool } }).close()
-    return true
-  } catch {
-    return false
-  }
 }

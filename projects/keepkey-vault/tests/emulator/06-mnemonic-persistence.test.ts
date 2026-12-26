@@ -14,13 +14,17 @@
  *      fresh boot → auto-load mnemonic → same xpub
  */
 import { describe, test, expect, afterAll } from 'bun:test'
-import { EmuHarness, TEST_MNEMONIC } from './harness'
+import { DYLIB_PATH, EmuHarness, TEST_MNEMONIC } from './harness'
+import { inOwnHome } from './own-home'
+
+process.env.KK_EMU_DYLIB ||= DYLIB_PATH // its own home has none
+const own = inOwnHome(import.meta.path) // away from the wallets and the Keychain key of whoever runs this
 
 const FLASH_NAME = 'test-mnemonic-persist'
 
 // ── Layer 1: Keychain mnemonic save/load round-trip ──────────────────
 
-describe('Mnemonic Keychain Storage', () => {
+describe.skipIf(!own)('Mnemonic Keychain Storage', () => {
   test('saveMnemonic + loadMnemonic round-trip', async () => {
     if (process.platform !== 'darwin') {
       console.log('  SKIPPED: macOS only')
@@ -67,7 +71,7 @@ describe('Mnemonic Keychain Storage', () => {
 
 // ── Layer 2: Full restart cycle with auto-reload ─────────────────────
 
-describe('Mnemonic Auto-Reload on Restart', () => {
+describe.skipIf(!own)('Mnemonic Auto-Reload on Restart', () => {
   test('boot → seed → save → restart → auto-load → same xpub', async () => {
     if (process.platform !== 'darwin') {
       console.log('  SKIPPED: macOS only')

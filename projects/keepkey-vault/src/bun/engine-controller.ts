@@ -27,7 +27,8 @@ import {
 import { forceReleaseWebUsb, isUnreleasable, webUsbSession } from './webusb-recovery'
 import { usbHandle, type UsbTransferStats } from './webusb-session'
 import type { DeviceFailure } from './device-refusal'
-import { flushRingBuffers, getActiveFlashName } from './emulator'
+import { flushRingBuffers, getActiveFlashName, getEmulatorInstance } from './emulator'
+import { forgetSeeds } from './emulator-keychain'
 import { wipeOwningDevice, WIPE_BUSY_MESSAGE, WIPE_REPLUG_PENDING_MESSAGE, type WipeHost } from './device-wipe'
 import { awaitingInput, DEVICE_NOT_ASKING_MESSAGE, gateRestWrites, guardInputWait, restRequest } from './device-gate'
 import { DeviceOperationCoordinator, backgroundDeviceRead, deviceOperationContext, type DeviceOperationOptions } from './device-operation'
@@ -78,6 +79,7 @@ export { DEVICE_UNRESPONSIVE_MESSAGE, DEVICE_RECONNECTING_MESSAGE }
 const PAIR_TIMEOUT_MS = 10000
 // Retry interval when device is claimed by another app
 const CLAIMED_RETRY_MS = 5000
+const EMULATOR_ENDED = 'The emulator was stopped while its wallet was being checked.'
 
 // Initial pairing may be waiting through the firmware's wrong-PIN countdown.
 // Only a previously established session is eligible for bounded recovery.
@@ -720,6 +722,7 @@ export class EngineController extends EventEmitter {
         // During recovery/verify, the device is already paired and the transport
         // is locked by the cipher session — don't touch state or trigger syncState.
         if (this.setupInProgress || this.verifyInProgress || this.wipeInProgress) return
+        if (this.connectingEmulator || this.isEmulator) return // nor does it take the emulator's place
         this.updateState('connected_unpaired')
         setTimeout(() => this.syncState(), ATTACH_DELAY_MS)
         // Backstop: WinUSB binding can outlast ATTACH_DELAY_MS on hubs/docks,
@@ -763,6 +766,7 @@ export class EngineController extends EventEmitter {
           this.clearWallet()
           return
         }
+        if (this.isEmulator) return // it is not on this cable
         this.clearWallet()
         this.lastError = null
         // An unplug is a natural stop point for the post-attach discovery poll —
@@ -1203,7 +1207,7 @@ export class EngineController extends EventEmitter {
     // receives GetFeatures instead of the next CharacterAck, garbling the
     // decoded word and triggering "Word not found in BIP39 wordlist").
     // A wipe confirmation breaks on any other message (device-wipe.ts).
-    if (this.setupInProgress || this.verifyInProgress || this.wipeInProgress) return
+    if (this.setupInProgress || this.verifyInProgress || this.wipeInProgress || this.connectingEmulator) return
 
     // Post-flash reconnect gate: after a firmware/bootloader flash the device must
     // be physically unplugged and replugged before we trust it. Re-pairing to the
@@ -1233,7 +1237,7 @@ export class EngineController extends EventEmitter {
           }
           return
         } catch (err) {
-          if (this.wallet !== wallet) return
+          if (this.wallet !== wallet || this.isEmulator) return
           console.warn('[Engine] Lost connection to wallet:', err)
           this.clearWallet()
         }
@@ -1492,7 +1496,7 @@ export class EngineController extends EventEmitter {
   async retryConnect() {
     // A software retry must not replace a user prompt or count as a wipe replug.
     if (this.wipeOnReconnect || this.wipeInProgress || this.promptPinActive || this.setupInProgress ||
-        this.verifyInProgress || this.updatePhase !== 'idle' || awaitingInput(this.wallet?.transport)) return
+        this.verifyInProgress || this.updatePhase !== 'idle' || this.connectingEmulator || awaitingInput(this.wallet?.transport)) return
     // syncState publishes the wallet before Initialize receives Features.
     // Closing it mid-read can leave a pending WebUSB transfer until replug.
     if (this.syncing) {
@@ -1827,6 +1831,7 @@ export class EngineController extends EventEmitter {
             PAIR_TIMEOUT_MS,
             'HID pairRawDevice'
           )
+          if (generation !== this.usbGeneration) throw new Error('USB connection changed')
           if (wallet) {
             this.discoveryResult = 'paired'
             this.activeTransport = 'hid'
@@ -1894,13 +1899,16 @@ export class EngineController extends EventEmitter {
 
   /**
    * Connect the engine to the running emulator.
-   * Creates an hdwallet adapter backed by FFI emuRead/emuWrite,
+   * Creates an hdwallet adapter backed by emuRead/emuWrite,
    * pairs it, and runs syncState to derive the UI phase (needs_init, ready, etc.).
+   * `starting`: if this fails, whoever asks stops the emulator again and says why.
    */
-  async connectEmulator(): Promise<void> {
+  async connectEmulator(starting = false): Promise<void> {
     console.log('[Engine] Connecting to emulator...')
 
     this.connectingEmulator = true
+    this.usbGeneration++ // a KeepKey that is still being paired comes too late
+    const boot = getEmulatorInstance()
     try {
       this.clearWallet()
       const adapter = EmulatorKeepKeyAdapter.useKeyring(this.keyring)
@@ -1976,6 +1984,7 @@ export class EngineController extends EventEmitter {
             liveBtcXpub = await this.probeBtcXpub()
             console.log('[Engine] Emulator smoke-test passed after reconnect')
           } catch (retryErr: any) {
+            if (getEmulatorInstance() !== boot) throw retryErr // it ended: that says nothing about the wallet
             // Storage key persistence is broken — the firmware can't decrypt its
             // own stored seed after a restart. Wipe the stale flash and reload
             // the saved mnemonic. reloadSavedSeed verifies the live xpub and
@@ -1984,7 +1993,9 @@ export class EngineController extends EventEmitter {
             const { getActiveFlashName } = await import('./emulator')
             const { hasMnemonic } = await import('./emulator-keychain')
             if (hasMnemonic(getActiveFlashName())) {
-              await this.reloadSavedSeed('Emulator storage key stale')
+              await this.reloadSavedSeed('Emulator storage key stale', boot)
+            } else if (starting) {
+              throw new Error(`This firmware opens the wallet, but cannot use its keys: ${extractErrorMessage(retryErr)}`)
             } else {
               console.log('[Engine] No saved mnemonic — showing setup wizard')
               this.updateState(this.deriveState(this.cachedFeatures))
@@ -2005,7 +2016,7 @@ export class EngineController extends EventEmitter {
           const { loadMnemonic } = await import('./emulator-keychain')
           const saved = loadMnemonic(getActiveFlashName())
           if (saved && this.expectedBtcXpub(saved) !== liveBtcXpub) {
-            await this.reloadSavedSeed('Running seed does not match saved mnemonic')
+            await this.reloadSavedSeed('Running seed does not match saved mnemonic', boot)
             return
           }
         }
@@ -2015,20 +2026,24 @@ export class EngineController extends EventEmitter {
         // instead of dropping the user into setup. (A genuinely new wallet
         // saves its mnemonic before connect, so "uninitialized + has-mnemonic"
         // only happens when the flash lost its seed.)
-        const { getActiveFlashName } = await import('./emulator')
+        const { expectNoWallet, getActiveFlashName } = await import('./emulator')
         const { hasMnemonic } = await import('./emulator-keychain')
+        await expectNoWallet()
         if (hasMnemonic(getActiveFlashName())) {
-          await this.reloadSavedSeed('Flash booted uninitialized but a saved mnemonic exists')
+          await this.reloadSavedSeed('Flash booted uninitialized but a saved mnemonic exists', boot)
           return
         }
       }
 
+      if (getEmulatorInstance() !== boot) throw new Error(EMULATOR_ENDED)
       this.updateState(derivedState)
     } catch (err: any) {
-      console.error('[Engine] Emulator connection failed:', err?.message || err)
+      console.error('[Engine] Emulator connection failed:', extractErrorMessage(err))
       this.clearWallet()
-      this.lastError = `Emulator: ${err?.message || err}`
-      this.updateState('error')
+      // Stopped or crashed: the emulator's own status says why, and there is no KeepKey to replug.
+      const gone = starting || !getEmulatorInstance()
+      this.lastError = gone ? null : `Emulator: ${extractErrorMessage(err)}`
+      this.updateState(gone ? 'disconnected' : 'error')
       throw err
     } finally {
       this.connectingEmulator = false
@@ -2068,40 +2083,29 @@ export class EngineController extends EventEmitter {
 
   /**
    * Force the emulator's running seed to match the saved mnemonic for the active
-   * flash: wipe the (untrustworthy) flash and re-load the saved seed. No-op if
-   * no mnemonic is saved. Sets engine state on completion.
+   * flash: set the (untrustworthy) flash aside and re-load the saved seed. Sets the
+   * engine state once that has worked, and throws if it has not. `boot` is the emulator
+   * the reason is about: if another runs by now, or none, no wallet file is touched.
    */
-  private async reloadSavedSeed(reason: string): Promise<void> {
-    const { stopEmulator, initEmulator, getActiveFlashName, flushRingBuffers } = await import('./emulator')
-    const { deleteFlash, loadMnemonic } = await import('./emulator-keychain')
+  private async reloadSavedSeed(reason: string, boot: number): Promise<void> {
+    const { restartEmulator, getActiveFlashName, flushRingBuffers } = await import('./emulator')
+    const { loadMnemonic, setFlashAside } = await import('./emulator-keychain')
+    if (getEmulatorInstance() !== boot) throw new Error(EMULATOR_ENDED)
     const flashName = getActiveFlashName()
     const savedMnemonic = loadMnemonic(flashName)
-    if (!savedMnemonic) {
-      console.warn(`[Engine] ${reason} — no saved mnemonic, cannot reload`)
-      return
-    }
+    if (!savedMnemonic) throw new Error(`The saved recovery phrase of "${flashName}" cannot be read. Nothing was changed.`)
     console.warn(`[Engine] ${reason} — wiping flash + reloading saved seed for "${flashName}"`)
-    stopEmulator()
-    deleteFlash(flashName)
-    const status = initEmulator(flashName)
-    if (status.state !== 'running') {
-      this.lastError = `Emulator restart failed: ${status.error}`
-      this.updateState('error')
-      return
-    }
+    const status = await restartEmulator(flashName, () => setFlashAside(flashName))
+    if (status.state !== 'running') throw new Error(status.error || EMULATOR_ENDED)
     const adapter = EmulatorKeepKeyAdapter.useKeyring(this.keyring)
     const device = await adapter.getDevice()
     const wallet = await adapter.pairRawDevice(device, true)
-    if (!wallet) {
-      this.lastError = 'Emulator reconnect failed after wipe'
-      this.updateState('error')
-      return
-    }
+    if (!wallet) throw new Error('Emulator reconnect failed after wipe')
     this.wallet = wallet as any
     this.activeTransport = 'emulator'
     this.attachTransportListeners()
     this.cachedFeatures = await withTimeout(wallet.initialize(), PAIR_TIMEOUT_MS, 'emulator fresh-init')
-    await this.emuConfirmOp(() => (this.wallet as any).loadDevice({
+    await this.emuConfirmOp(() => (wallet as any).loadDevice({ // to this one, whatever is connected by now
       mnemonic: savedMnemonic, pin: false, passphrase: false, skipChecksum: false,
     }), 2)
     flushRingBuffers()
@@ -2124,9 +2128,7 @@ export class EngineController extends EventEmitter {
       console.error('[Engine] Post-reload verify could not read xpub:', err?.message || err)
     }
     if (!reloadedXpub || reloadedXpub !== this.expectedBtcXpub(savedMnemonic)) {
-      this.lastError = 'Emulator seed restore failed — running seed still does not match saved mnemonic. Re-import to recover.'
-      this.updateState('error')
-      return
+      throw new Error(getEmulatorInstance() ? 'Emulator seed restore failed — running seed still does not match saved mnemonic. Re-import to recover.' : EMULATOR_ENDED)
     }
     this.updateState(this.deriveState(this.cachedFeatures))
     console.log('[Engine] Saved seed reloaded — running seed verified against saved mnemonic')
@@ -2136,7 +2138,13 @@ export class EngineController extends EventEmitter {
    * Disconnect the emulator from the engine (called when emulator stops).
    */
   disconnectEmulator(): void {
-    if (this.activeTransport !== 'emulator') return
+    // A KeepKey that was plugged in all the while sends no event now. It has its turn, unless another emulator starts.
+    this.idleUsbSkip = 0
+    if (this.usbDeviceCount) setTimeout(async () => {
+      const { getEmulatorStatus } = await import('./emulator')
+      if (/stopped|error/.test(getEmulatorStatus().state)) this.checkIdleUsb()
+    }, ATTACH_DELAY_MS)
+    if (this.activeTransport !== 'emulator' && !this.lastError?.startsWith('Emulator: ')) return // or its connection failed
     console.log('[Engine] Disconnecting emulator')
     this.emulatorUnlockReconnects = 0 // stopped or switched by the user
     this.clearWallet()
@@ -3085,9 +3093,11 @@ export class EngineController extends EventEmitter {
   async wipeDevice(confirm: (wipe: () => Promise<unknown>) => Promise<unknown> = (wipe) => wipe()) {
     // `this.wallet` is typed as core.HDWallet; its transport is hdwallet-keepkey's, which has both fields.
     // Not a REST request even when REST asked for it: the wipe's own writes are never gated.
-    return restRequest.exit(() => wipeOwningDevice(this as WipeHost, wipe => confirm(() => {
+    return restRequest.exit(() => wipeOwningDevice(this as WipeHost, wipe => confirm(async () => {
       this.supportEvents.record({type:'wipe-sent'})
-      return wipe()
+      const wiped = await wipe()
+      if (this.isEmulator) forgetSeeds(getActiveFlashName()) // or the reconnect puts the wallet back, without its PIN
+      return wiped
     }), async () => {
       if (this.isEmulator) {
         flushRingBuffers()

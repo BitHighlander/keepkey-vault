@@ -6,11 +6,6 @@ export const pinFontSymbols = {
   draw_char: {args: [FFIType.ptr, FFIType.ptr, FFIType.i8, FFIType.ptr], returns: FFIType.void},
 } as const
 
-export const pinDisplaySymbols = {
-  ...pinFontSymbols,
-  kkemu_pop_frame: {args: [FFIType.ptr], returns: FFIType.i32},
-} as const
-
 const digits = '123456789'
 const threshold = [[0,128,32,160],[192,64,224,96],[48,176,16,144],[240,112,208,80]]
 
@@ -55,14 +50,13 @@ export function readRenderedPinMatrix(glyphs: ReturnType<typeof pinGlyphs>, isLi
   return matrix.slice().sort().join('') === digits ? matrix.join('') : null
 }
 
-/** Compare the firmware framebuffer against the independently reported matrix. */
-export async function assertPinDisplay(ffi: Pick<Library<typeof pinDisplaySymbols>, 'symbols'>, matrix: string) {
-  const glyphs = pinGlyphs(ffi.symbols)
-  const frame = new Uint8Array(2048)
+/** Compare the firmware's screens against the independently reported matrix. */
+export async function assertPinDisplay(font: Library<typeof pinFontSymbols>['symbols'], newFrames: () => Uint8Array[], matrix: string) {
+  const glyphs = pinGlyphs(font)
   let matchingDigits = 0
   const deadline = performance.now() + 2500
   while (matchingDigits !== 9 && performance.now() < deadline) {
-    for (let drained = 0; drained < 64 && ffi.symbols.kkemu_pop_frame(ptr(frame)); drained++) {
+    for (const frame of newFrames()) {
       const isLit = (x: number, y: number) => !!(frame[(y >> 3) * 256 + x] & (1 << (y & 7)))
       matchingDigits = glyphs.filter((cell, i) => cell[Number(matrix[i]) - 1].matches(isLit)).length
     }

@@ -2,12 +2,12 @@
  * Emulator Keychain — macOS-only encrypted flash storage.
  *
  * - Encryption key lives in macOS Keychain (hardware-backed on Apple Silicon)
- * - Decrypted flash image lives ONLY in memory (never written to disk)
- * - Memory is mlock'd (no swap) and zeroed on release
+ * - Decrypted flash image lives ONLY in memory (never written to disk). Our own copies are
+ *   zeroed after use; the ones Bun makes on the way to the emulator's process are not.
  * - Encrypted blob persisted at ~/.keepkey/emulator/<name>.enc
  */
 import { execSync } from 'child_process'
-import { mkdirSync, existsSync, readFileSync, writeFileSync, unlinkSync, readdirSync } from 'fs'
+import { closeSync, constants, fsyncSync, mkdirSync, existsSync, openSync, readFileSync, renameSync, rmSync, writeFileSync, unlinkSync, readdirSync } from 'fs'
 import { join } from 'path'
 import { homedir } from 'os'
 
@@ -56,9 +56,40 @@ export function validateFlashName(name: string): string {
   return trimmed
 }
 
+const walletFile = (name: string, ending: string) => join(getStorageDir(), `${validateFlashName(name)}${ending}`)
+/** The wallet that changes only on a copy for now, if any (workOnCopy). */
+let onCopy: string | undefined
+const inUse = (name: string, ending: string) => walletFile(name, ending) + (validateFlashName(name) === onCopy ? '.next' : '')
 /** Path to an encrypted flash image */
-export function getFlashPath(name = 'default'): string {
-  return join(getStorageDir(), `${validateFlashName(name)}.enc`)
+export const getFlashPath = (name = 'default') => inUse(name, '.enc')
+
+/** The old file stays whole until the new one is, whatever ends this program or the Mac. */
+export function writeWhole(path: string, data: Uint8Array): void {
+  const file = openSync(`${path}.new`, 'w', 0o600)
+  try { writeFileSync(file, data); fsyncSync(file) } finally { closeSync(file) }
+  renameSync(`${path}.new`, path)
+}
+
+/** macOS: take the lock with the open, and let the system drop it when the process ends. */
+const EXCLUSIVE = process.platform === 'darwin' ? 0x20 /* O_EXLOCK */ | constants.O_NONBLOCK : 0
+
+/** One Desktop at a time: the installed one and a second channel share these folders. What it returns
+ *  gives the lock back; null while another Desktop has it.
+ *  ponytail: other systems rely on one Desktop per channel; add a lock there if two ever share a wallet. */
+export function lockFile(path: string): (() => void) | null {
+  try {
+    const file = openSync(path, constants.O_RDWR | constants.O_CREAT | EXCLUSIVE, 0o600)
+    return () => closeSync(file)
+  } catch (error) {
+    if (['EAGAIN', 'EWOULDBLOCK'].includes((error as NodeJS.ErrnoException).code ?? '')) return null
+    throw error
+  }
+}
+/** The lock beside a wallet, for whoever runs it or deletes it. */
+export function lockFlash(name: string): () => void {
+  const release = lockFile(walletFile(name, '.lock'))
+  if (!release) throw new Error(`The wallet "${name}" is running in another KeepKey Desktop. Stop it there first.`)
+  return release
 }
 
 // ── Keychain Operations ─────────────────────────────────────────────────
@@ -305,8 +336,7 @@ export interface EmulatorFlash {
  * 3. If not: create fresh 1MB buffer (0xFF = erased flash)
  * 4. Return the in-memory buffer (never written to disk unencrypted)
  */
-export function loadFlash(name = 'default'): EmulatorFlash {
-  const key = getOrCreateKey()
+export function loadFlash(name = 'default', key = getOrCreateKey()): EmulatorFlash {
   const encPath = getFlashPath(name)
 
   if (existsSync(encPath)) {
@@ -329,18 +359,63 @@ export function loadFlash(name = 'default'): EmulatorFlash {
 }
 
 /**
- * Save the in-memory flash to disk (encrypted).
- * Call this on shutdown or periodically to persist state.
+ * Save the in-memory flash to disk (encrypted). Whoever saves often passes the key: each
+ * read of it starts a program, for a second or so on Windows, and Desktop stands still.
  */
-export function saveFlash(flash: EmulatorFlash): void {
-  const key = getOrCreateKey()
+export function saveFlash(flash: EmulatorFlash, key = getOrCreateKey()): void {
   const encPath = getFlashPath(flash.name)
 
   console.log(`${TAG} Encrypting flash to: ${encPath}`)
   const encrypted = encrypt(flash.buffer, key)
 
-  writeFileSync(encPath, encrypted, { mode: 0o600 })
+  writeWhole(encPath, encrypted)
   console.log(`${TAG} Flash saved (${encrypted.length} bytes encrypted)`)
+}
+
+/**
+ * Whether a wallet is in this image. The firmware keeps one record, in one of three 16 KB
+ * sectors (storage.c): "stor", then its format at 44 and its flags at 48, two of which say
+ * that it holds a seed. Formats before 11 had other flags: those count as a wallet.
+ */
+export function holdsWallet(image: Uint8Array): boolean {
+  const view = new DataView(image.buffer, image.byteOffset, image.length)
+  return [0x4000, 0x8000, 0xc000].some(at => view.getUint32(at) === 0x73746f72 /* "stor" */ &&
+    (view.getUint32(at + 44, true) < 11 || (view.getUint32(at + 48, true) & 0x300) !== 0))
+}
+
+/** Make this image blank. A wallet in it is kept beside it, as <name>.enc.replaced: there is never a moment without either. */
+export function setFlashAside(name: string, key = getOrCreateKey()): void {
+  const path = getFlashPath(name)
+  if (!existsSync(path)) return
+  const flash = loadFlash(name, key)
+  if (holdsWallet(flash.buffer)) writeWhole(walletFile(name, '.enc.replaced'), readFileSync(path))
+  flash.buffer.fill(0xff)
+  saveFlash(flash, key)
+}
+
+/**
+ * Until what this returns is called, every change to a wallet goes to a copy beside its files, <name>.enc.next:
+ * whatever ends Desktop or the Mac, or fills the disk, the wallet is as it was. The copy then takes its place, or
+ * is left where it is until the next time.
+ */
+export function workOnCopy(name: string): (takeIt: boolean) => void {
+  if (onCopy) throw new Error(`The wallet "${onCopy}" is being replaced. Finish that first: its new recovery phrase may still be in the emulator window.`)
+  const image = walletFile(name, '.enc'), phrase = walletFile(name, '.mnemonic.enc')
+  const oldPhrase = existsSync(phrase) ? readFileSync(phrase) : null
+  writeWhole(`${image}.next`, readFileSync(image))
+  if (oldPhrase) writeWhole(`${phrase}.next`, oldPhrase); else rmSync(`${phrase}.next`, { force: true })
+  onCopy = validateFlashName(name)
+  return takeIt => {
+    if (takeIt) {
+      // The phrase first: if this ends in between, the image is made from it.
+      if (existsSync(`${phrase}.next`)) renameSync(`${phrase}.next`, phrase); else rmSync(phrase, { force: true })
+      try { renameSync(`${image}.next`, image) } catch (error) {
+        if (oldPhrase) writeWhole(phrase, oldPhrase); else rmSync(phrase, { force: true })
+        throw error // and it is still on the copy
+      }
+    }
+    onCopy = undefined
+  }
 }
 
 /**
@@ -366,18 +441,31 @@ export function listFlashImages(): string[] {
   }
 }
 
+const erase = (name: string, endings: string[]) => {
+  for (const ending of endings) for (const unfinished of ['', '.new']) rmSync(walletFile(name, ending + unfinished), { force: true })
+}
+/** The seeds beside an image: its phrase, the image it replaced, and a copy that did not count. */
+const BESIDE = ['.mnemonic.enc', '.enc.replaced', '.enc.next', '.mnemonic.enc.next']
+
+/** The wallet in this image was wiped: no seed stays beside it, or the next connection would load it again. */
+export function forgetSeeds(name: string): void {
+  if (validateFlashName(name) === onCopy) deleteMnemonic(name) // its own files stay as they are until the copy counts
+  else erase(name, BESIDE)
+}
+
 /**
- * Delete an encrypted flash image.
+ * Delete an encrypted flash image, and every other trace of it. Throws if one stays:
+ * nobody may believe that a seed is gone while it is there. Says whether there was one.
  */
 export function deleteFlash(name: string): boolean {
-  const encPath = getFlashPath(name)
+  const release = lockFlash(name)
   try {
-    unlinkSync(encPath)
+    const existed = existsSync(walletFile(name, '.enc'))
+    erase(name, [...BESIDE, '.enc']) // the image last: a wallet whose phrase stays is still in the list, to be deleted again
+    rmSync(walletFile(name, '.lock'), { force: true })
     console.log(`${TAG} Deleted flash image: ${name}`)
-    return true
-  } catch {
-    return false
-  }
+    return existed
+  } finally { release() }
 }
 
 // ── Mnemonic Persistence (workaround for firmware storage key bug) ──────
@@ -388,9 +476,7 @@ export function deleteFlash(name: string): boolean {
 // auto-loadDevice on restart.
 
 /** Path to an encrypted mnemonic file */
-function getMnemonicPath(flashName: string): string {
-  return join(getStorageDir(), `${validateFlashName(flashName)}.mnemonic.enc`)
-}
+const getMnemonicPath = (flashName: string) => inUse(flashName, '.mnemonic.enc')
 
 /**
  * Save a mnemonic encrypted with the Keychain key.
@@ -400,8 +486,7 @@ export function saveMnemonic(flashName: string, mnemonic: string): void {
   const key = getOrCreateKey()
   const plaintext = Buffer.from(mnemonic, 'utf-8')
   const encrypted = encrypt(plaintext, key)
-  const encPath = getMnemonicPath(flashName)
-  writeFileSync(encPath, encrypted, { mode: 0o600 })
+  writeWhole(getMnemonicPath(flashName), encrypted)
   console.log(`${TAG} Mnemonic saved for flash "${flashName}"`)
 }
 

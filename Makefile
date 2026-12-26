@@ -42,7 +42,7 @@ include .env
 export ELECTROBUN_DEVELOPER_ID ELECTROBUN_TEAMID ELECTROBUN_APPLEID ELECTROBUN_APPLEIDPASS
 endif
 
-.PHONY: test-emu-device-state-7142 FORCE electrobun-devkit electrobun-macos-helpers release-devkit-guard verify-bundle release-sums monero-cli monero-emulator monero-emulator-signing monero-adapter firmware-token-table-717 clearsign-worker-test sync-asset-data clearsign-worker-rehearsal-guard clearsign-worker-rehearsal-deploy install dev dev-hmr build build-stable build-canary build-signed dmg clean help vault sign-check notary-check verify verify-entitlements publish release upload-dmg upload-all-dmgs sign-release sign-release-intel verify-arch audit-macos-bundle submodules modules-install modules-build device-protocol-build modules-clean audit build-zcash-cli build-zcash-cli-debug build-zcash-cli-intel test test-unit test-solana test-rest test-sign-gating test-zcash-cli test-emu test-emu-erc7730 test-emu-erc7730-717 test-emu-solana-lut test-emu-erc7730-typed test-emu-pin test-emu-swarm build-intel build-signed-intel preflight build-emulator build-emulator-windows build-emulator-macos-release build-emulator-release clean-emulator test-emu-python i18n-extract i18n-sync i18n-baseline test-i18n test-monero test-monero-stream typecheck
+.PHONY: test-emu-device-state-7142 FORCE electrobun-devkit electrobun-macos-helpers release-devkit-guard verify-bundle release-sums monero-cli monero-emulator monero-emulator-signing monero-adapter firmware-token-table-717 clearsign-worker-test sync-asset-data clearsign-worker-rehearsal-guard clearsign-worker-rehearsal-deploy install dev dev-hmr build build-stable build-canary build-signed dmg clean help vault sign-check notary-check verify verify-entitlements publish release upload-dmg upload-all-dmgs sign-release sign-release-intel verify-arch audit-macos-bundle submodules modules-install modules-build device-protocol-build modules-clean audit build-zcash-cli build-zcash-cli-debug build-zcash-cli-intel test test-unit test-solana test-rest test-sign-gating test-zcash-cli test-emu test-emu-erc7730 test-emu-erc7730-717 test-emu-solana-lut test-emu-erc7730-typed test-emu-pin test-emu-process test-emu-swarm build-intel build-signed-intel preflight build-emulator build-emulator-windows build-emulator-macos-release build-emulator-release clean-emulator test-emu-python i18n-extract i18n-sync i18n-baseline test-i18n test-monero test-monero-stream typecheck
 
 # --- Submodules (auto-init on fresh worktrees/clones) ---
 
@@ -686,7 +686,7 @@ test-unit: test-solana-v1
 	cd $(PROJECT_DIR) && bun test __tests__/eth-device-screens.test.ts __tests__/preflight-css-classes.test.ts
 	cd $(PROJECT_DIR) && bun test __tests__/swap-dialog-preflight.test.ts __tests__/asset-picker-stable.test.ts __tests__/bsc-known-asset.test.ts __tests__/asset-icon-round.test.ts __tests__/picker-row-subtitle.test.ts __tests__/token-rename-visibility.test.ts __tests__/asset-header-fiat.test.ts
 	cd $(PROJECT_DIR) && bun test __tests__/swap-network-identity.test.ts
-	cd $(PROJECT_DIR) && bun test __tests__/single-instance.test.ts __tests__/emulator-build-unavailable.test.ts __tests__/emulator-session.test.ts __tests__/emulator-selection-ui.test.ts
+	cd $(PROJECT_DIR) && bun test __tests__/single-instance.test.ts __tests__/emulator-build-unavailable.test.ts __tests__/emulator-session.test.ts __tests__/emulator-crash-ui.test.ts __tests__/settings-emulator-wallet.test.ts __tests__/emulator-selection-ui.test.ts
 	cd $(PROJECT_DIR) && bun test __tests__/emulator-swarm-view.test.ts
 	# own process: mocks the electrobun paths and the swarm's wallet folder
 	cd $(PROJECT_DIR) && bun test __tests__/emulator-swarm-api.test.ts
@@ -733,7 +733,7 @@ test-sdk:
 test-emu:
 	@test -f $(HOME)/.keepkey/emulator/libkkemu.dylib || \
 		(echo "ERROR: emulator not installed. Run: make build-emulator"; exit 1)
-	@# One bun process per file: suites replace modules (13 mocks
+	@# One bun process per file: suites replace modules (12 mocks
 	@# emulator-keychain), and a mock in one file must not leak into the next.
 	@cd $(PROJECT_DIR) && failed=""; \
 	for f in tests/emulator/*.test.ts; do \
@@ -792,13 +792,21 @@ test-emu-solana-lut:
 	cd $(PROJECT_DIR) && KK_FORCE_UDP=1 KK_EMU_UDP_PORT=$(KK_EMU_UDP_PORT) bun test --timeout 300000 tests/emulator/10-solana-host-lut.test.ts
 
 # PIN setup and the PIN prompt (wrong PIN, cancel, wallet switch, stop, quit, host
-# traffic in the wait, PIN + passphrase) against a firmware library. Flashes are
-# in-memory: nothing under ~/.keepkey is read or written. One process per file:
+# traffic in the wait, PIN + passphrase) against a firmware library. Test seeds
+# only: nothing under ~/.keepkey is read or written. One process per file:
 # each replaces different modules.
 test-emu-pin:
 	@test -f "$(KK_EMU_DYLIB)" || (echo "ERROR: set KK_EMU_DYLIB to the libkkemu.dylib under test"; exit 1)
 	cd $(PROJECT_DIR) && KK_EMU_DYLIB="$(KK_EMU_DYLIB)" bun test tests/emulator/12-pin-setup.test.ts
 	cd $(PROJECT_DIR) && KK_EMU_DYLIB="$(KK_EMU_DYLIB)" bun test tests/emulator/13-pin-prompt-traffic.test.ts
+
+# The main window's emulator in its own process: starts, stops, saves, crashes, hangs.
+# Uses the staged firmware unless KK_EMU_DYLIB names another; the wallets live in a
+# temporary home (tests/emulator/own-home.ts).
+test-emu-process:
+	cd $(PROJECT_DIR) && KK_EMU_DYLIB="$(KK_EMU_DYLIB)" bun test tests/emulator/23-child-alone.test.ts
+	cd $(PROJECT_DIR) && KK_EMU_DYLIB="$(KK_EMU_DYLIB)" bun test tests/emulator/21-own-process.test.ts
+	cd $(PROJECT_DIR) && KK_EMU_DYLIB="$(KK_EMU_DYLIB)" bun test tests/emulator/22-wallet-safety.test.ts
 
 # Many emulators at once, then the same over HTTP. Uses the staged firmware unless
 # KK_EMU_DYLIB names another; wallets live in temporary folders.

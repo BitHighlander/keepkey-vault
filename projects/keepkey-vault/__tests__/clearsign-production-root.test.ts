@@ -3,7 +3,7 @@
  * alpha root signs nothing a shipped build accepts: rehearsals and tests pass
  * it explicitly, from scripts/clearsign-alpha-rehearsal.ts.
  */
-import { existsSync, readFileSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { describe, expect, test } from 'bun:test'
 
 import signed from './fixtures/clearsign-production-catalog-batch1.json'
@@ -18,13 +18,11 @@ import { certifiedEnvelopeShown, configureProductionRootTrust } from '../src/sha
 import { supportsCertifiedClearSign } from '../src/bun/solana-certified-policy'
 import { evmCallRequiresAdvancedMode } from '../src/bun/evm-signing-policy'
 import noAltFixture from './fixtures/solana/relay-deposit-native-no-alt.json'
-import { emulatorClearSignTestRoot, libraryReadsClearSignTestRoot } from '../src/bun/emulator-library'
+import { emulatorClearSignTestRoot } from '../src/bun/emulator-library'
 import { ALPHA_SHA256, pinnedAlphaRoot } from '../src/bun/alpha-emulator'
 import { certifiedEmulatorClearSignRoot } from '../src/shared/emulator-receipt'
 import { CAPABILITY_ERC7730_RUNTIME_REVIEW, supportsErc7730Transport } from '../src/shared/erc7730-support'
 import emulatorManifest from '../emulator-bundle/manifest.json'
-import { homedir } from 'node:os'
-import { join } from 'node:path'
 
 const NOW = 1_790_000_000
 
@@ -128,9 +126,8 @@ describe('an emulator trusts the root its certified library declares', () => {
     expect(index).toContain("configureProductionRootTrust(\n\t() => !engine.isEmulator || emulatorOnTestRoot() || emulatorDeclaredClearSignRoot() === 'production',\n\t() => engine.isEmulator && emulatorOnTestRoot() ? emulatorTestRoot : undefined,\n)")
     expect(index).toContain('const emulatorTestRoot = emulatorClearSignTestRoot(process.env, DEFAULT_CLEARSIGN_SERVICE_URL)')
     const emulator = readFileSync(new URL('../src/bun/emulator.ts', import.meta.url), 'utf8')
-    expect(emulator).toContain('readsTestRoot = libraryReadsClearSignTestRoot(dylibPath)')
-    expect(emulator).toContain('declaredClearSignRoot = pinnedAlphaRoot(library.id, librarySha256, process.env.KK_CLEARSIGN_TEST_ROOT) ??')
-    expect(emulator).toContain('certifiedEmulatorClearSignRoot(librarySha256, reviewedBundledEmulatorSourceSha256(dylibPath, librarySha256))')
+    expect(emulator).toContain('it.readsTestRoot = message.testRoot === true') // on real libraries: tests/emulator/21-own-process.test.ts
+    expect(emulator).toContain('root: pinnedAlphaRoot(library.id, sha256, testRoot) ?? certifiedEmulatorClearSignRoot(sha256, reviewedBundledEmulatorSourceSha256(library.path, sha256))')
   })
 
   test('the separate alpha requires explicit selection, pinned bytes and no root override', () => {
@@ -207,21 +204,5 @@ describe('an emulator trusts the root its certified library declares', () => {
       configureProductionRootTrust(() => false, () => KEY)
       expect(deviceClearSignRoot()).toBeUndefined()
     } finally { configureProductionRootTrust(() => true) }
-  })
-
-  test('a library that does not read KK_CLEARSIGN_TEST_ROOT is not a test-root emulator', () => {
-    const system = process.platform === 'darwin' ? '/usr/lib/libSystem.B.dylib' : process.platform === 'win32' ? 'kernel32.dll' : 'libc.so.6'
-    expect(libraryReadsClearSignTestRoot(system)).toBe(false)
-    expect(libraryReadsClearSignTestRoot('/nonexistent/libkkemu.dylib')).toBe(false)
-  })
-
-  // The installed release library (no loader) and the stock 7.16 debug build (loader), when on this machine.
-  const installed = join(homedir(), '.keepkey', 'emulator', 'libkkemu.dylib')
-  const stock716 = join(homedir(), 'keepkey-toolchain', 'emu-v7.16.0-prodroot-arm64', 'lib', 'libkkemu.dylib')
-  test.skipIf(!existsSync(installed) || readFileSync(installed).includes('KK_CLEARSIGN_TEST_ROOT'))('the installed release emulator library does not read it', () => {
-    expect(libraryReadsClearSignTestRoot(installed)).toBe(false)
-  })
-  test.skipIf(!existsSync(stock716))('the stock 7.16 debug emulator library reads it', () => {
-    expect(libraryReadsClearSignTestRoot(stock716)).toBe(true)
   })
 })

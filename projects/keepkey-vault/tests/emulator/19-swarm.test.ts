@@ -420,7 +420,7 @@ describe('emulator swarm', () => {
     await s.stopAll()
   }, 60_000)
 
-  test.if(process.platform === 'darwin')('macOS confines an emulator: no files, network or programs', async () => {
+  test.if(process.platform === 'darwin')('macOS confines an emulator: no files, network, programs or USB', async () => {
     const server = Bun.serve({ port: 0, fetch: () => new Response('') })
     process.env.KK_SWARM_TEST = 'of Desktop'
     const probe = join(home, 'probe.ts') // runs in the emulator's place, and answers with what it was allowed
@@ -432,6 +432,8 @@ describe('emulator swarm', () => {
         look: await no(() => fs.statSync(${JSON.stringify(homedir())})),
         others: await no(() => fs.readdirSync('/Users')),
         disks: await no(() => fs.readdirSync('/Volumes')),
+        temporary: await no(() => { if (!${JSON.stringify([realpathSync(tmpdir()), '/private/tmp', '/private/var/tmp'])}.some(folder => { try { return fs.readdirSync(folder) } catch { return false } })) throw 0 }),
+        terminal: await no(() => { try { fs.openSync('/dev/tty') } catch (error) { if (error.code === 'EPERM') throw error } }),
         write: await no(() => fs.writeFileSync(${JSON.stringify(join(home, 'out'))}, 'x')),
         listen: await no(() => Bun.serve({ port: 0, fetch: () => new Response('') })),
         connect: await no(() => fetch('${server.url}', { signal: AbortSignal.timeout(2000) })),
@@ -441,6 +443,11 @@ describe('emulator swarm', () => {
           const { dlsym, bootstrap_look_up } = dlopen('libSystem.B.dylib', { dlsym: { args: ['i64', 'cstring'], returns: 'ptr' }, bootstrap_look_up: { args: ['u32', 'cstring', 'ptr'], returns: 'i32' } }).symbols
           if (bootstrap_look_up(read.u32(dlsym(-2, Buffer.from('bootstrap_port\\0'))), Buffer.from('com.apple.pasteboard.1\\0'), new Uint32Array(1))) throw 0
         }),
+        usb: await no(() => { // asked of a service every Mac has, so no device is touched
+          const io = dlopen('/System/Library/Frameworks/IOKit.framework/IOKit', { IOServiceMatching: { args: ['cstring'], returns: 'ptr' }, IOServiceGetMatchingService: { args: ['u32', 'ptr'], returns: 'u32' }, IOServiceOpen: { args: ['u32', 'u32', 'u32', 'ptr'], returns: 'i32' } }).symbols
+          const { task_self_trap } = dlopen('libSystem.B.dylib', { task_self_trap: { args: [], returns: 'u32' } }).symbols
+          if (io.IOServiceOpen(io.IOServiceGetMatchingService(0, io.IOServiceMatching(Buffer.from('IOPMrootDomain\0'))), task_self_trap(), 0, new Uint32Array(1))) throw 0
+        }),
         library: await no(() => dlopen(${JSON.stringify(realpathSync(library.path))}, { kkemu_is_running: { args: [], returns: 'i32' } })),
         environment: process.env.KK_SWARM_TEST ?? 'its own',
       }) })`)
@@ -448,7 +455,7 @@ describe('emulator swarm', () => {
     const { message } = await s.start().catch(error => error)
     server.stop(true)
     expect(JSON.parse(message.slice(message.indexOf('{')))).toEqual({
-      read: 'refused', look: 'refused', others: 'refused', disks: 'refused', write: 'refused', listen: 'refused', connect: 'refused', run: 'refused', signal: 'refused', clipboard: 'refused', library: 'allowed', environment: 'its own',
+      read: 'refused', look: 'refused', others: 'refused', disks: 'refused', temporary: 'refused', terminal: 'refused', write: 'refused', listen: 'refused', connect: 'refused', run: 'refused', signal: 'refused', clipboard: 'refused', usb: 'refused', library: 'allowed', environment: 'its own',
     })
     expect((await swarm().start()).confined).toBe(true)
 

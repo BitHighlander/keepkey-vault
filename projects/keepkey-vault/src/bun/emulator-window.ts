@@ -795,7 +795,8 @@ export async function emuGatedConfirm(
       sendToWindow('display-lost', {})
     }
     const result = await fn()
-    if (!bip85) await saveEmulatorState()
+    // What someone approved is not lost to a save that fails. That wallet is saved while it talks (emulator.ts).
+    if (!opts.interactive) await saveEmulatorState()
     return result
   } catch (e) {
     // If the user rejected, surface a clean message rather than the raw

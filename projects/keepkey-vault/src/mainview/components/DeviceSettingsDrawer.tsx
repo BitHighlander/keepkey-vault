@@ -21,6 +21,7 @@ import { SelfHostNodePanel } from "./SelfHostNodePanel"
 import { MoneroNodePanel } from './MoneroNodePanel'
 import { moneroNodeError, moneroToggleError } from "../lib/monero-toggle-error"
 import { EmulatorBuildOptions, useEmulatorNames } from "./EmulatorIdentity"
+import { ActionButton } from "./ui/ActionButton"
 import { SigningReviewOverview } from "./device/SigningReviewOverview"
 import { ClearSignStudio } from "./ClearSignStudio"
 import { ClearSignProvidersPanel } from "./ClearSignProvidersPanel"
@@ -62,14 +63,16 @@ interface DeviceSettingsDrawerProps {
 	/** Opens the network picker (multi-chain only). */
 	onChooseNetworks?: () => void
 	onOpenSwarm?: () => void
+	/** What became of the last change to the emulator. The parent keeps it: a change that fails starts the emulator again, and this drawer with it. */
+	onEmulatorMessage?: (message: string | null) => void
 	onRestApiChanged?: (enabled: boolean) => void
 	/** Self-host node connected (tested OK + saved) — parent closes the drawer and runs the walkthrough. */
 	onNodeConnected?: () => void
 	onWordCountChange?: (count: 12 | 18 | 24) => void
 }
 
-function Section({ title, category, color, docsHref, videoHref, children }: {
-  title: string; category: SettingsCategory; color?: string; docsHref?: string; videoHref?: string; children: React.ReactNode
+function Section({ title, category, color, docsHref, videoHref, onClickCapture, children }: {
+  title: string; category: SettingsCategory; color?: string; docsHref?: string; videoHref?: string; onClickCapture?: React.MouseEventHandler; children: React.ReactNode
 }) {
   const uiText = useUiTranslation()
   const selected = useSettingsCategory()
@@ -82,7 +85,7 @@ function Section({ title, category, color, docsHref, videoHref, children }: {
         {videoHref && <DocsLink href={videoHref} label={uiText('Watch video')} />}
       </Flex>}
     </Flex>
-    <Box p="4">{children}</Box>
+    <Box p="4" onClickCapture={onClickCapture}>{children}</Box>
   </Box>
 }
 
@@ -168,7 +171,7 @@ function VerificationBadge({ verified, t }: { verified?: boolean; t: TFunction<'
 
 // ── Main Component ──────────────────────────────────────────────────
 
-export function DeviceSettingsDrawer({ open, onClose, deviceState, onCheckForUpdate, onDownloadUpdate, onApplyUpdate, updatePhase, appVersion, onOpenAuditLog, onOpenPairedApps, onOpenMobilePairing, onChooseNetworks, onOpenSwarm, onRestApiChanged, onNodeConnected, onWordCountChange }: DeviceSettingsDrawerProps) {
+export function DeviceSettingsDrawer({ open, onClose, deviceState, onCheckForUpdate, onDownloadUpdate, onApplyUpdate, updatePhase, appVersion, onOpenAuditLog, onOpenPairedApps, onOpenMobilePairing, onChooseNetworks, onOpenSwarm, onEmulatorMessage, onRestApiChanged, onNodeConnected, onWordCountChange }: DeviceSettingsDrawerProps) {
   const uiText = useUiTranslation()
 
 	const [settingsCategory, setSettingsCategory] = useState<SettingsCategory>("general")
@@ -249,7 +252,7 @@ export function DeviceSettingsDrawer({ open, onClose, deviceState, onCheckForUpd
 	useEffect(() => {
 		setSimulationRpcUrl(appSettings.evmSimulationRpcUrls?.[simulationChainId] || '')
 	}, [appSettings.evmSimulationRpcUrls, simulationChainId])
-	useEffect(() => { if (!open) { setWipeConfirm(false); setRemovePinConfirm(false); setResetConfirm(false) } }, [open])
+	useEffect(() => { if (!open) { setWipeConfirm(false); setRemovePinConfirm(false); setResetConfirm(false); setEmuQuestion(null) } }, [open])
 
 	// Escape key closes drawer
 	useEffect(() => {
@@ -426,7 +429,7 @@ export function DeviceSettingsDrawer({ open, onClose, deviceState, onCheckForUpd
 	// validates the PE/Mach-O header and normalizes the filename to libkkemu.<ext>.
 	const emuFileRef = useRef<HTMLInputElement>(null)
 	const [installingEmu, setInstallingEmu] = useState(false)
-	const [emuInstallMsg, setEmuInstallMsg] = useState<string | null>(null)
+	const setEmuMsg = useCallback((message: string | null) => onEmulatorMessage?.(message), [onEmulatorMessage])
 	const [emuBuilds, setEmuBuilds] = useState<EmulatorBuildInfo[]>([])
 	const [selectedEmuBuild, setSelectedEmuBuild] = useState<string | null>(null)
 	const [emuNextBuild, setEmuNextBuild] = useState<EmulatorNextBuild | null>(null)
@@ -437,13 +440,13 @@ export function DeviceSettingsDrawer({ open, onClose, deviceState, onCheckForUpd
 	}, [])
 	useEffect(() => { if (deviceState.isEmulator) reloadEmuBuilds().catch(console.error) }, [deviceState.isEmulator, reloadEmuBuilds])
 	async function activateEmuBuild(id: string | null) {
-		setInstallingEmu(true); setEmuInstallMsg(null)
+		setInstallingEmu(true); setEmuMsg(null)
 		try {
-			const result = await rpcRequest<{ flashName: string }>("emulatorActivateBuild", { id }, 30000)
+			const result = await rpcRequest<{ flashName: string }>("emulatorActivateBuild", { id }, 0)
 			await reloadEmuBuilds()
 			await reloadEmuWallets()
-			setEmuInstallMsg(`${buildTitle(id ? emuBuilds.find(b => b.id === id) ?? { id } : { id: null })} running with saved wallet ${result.flashName}.`)
-		} catch (err: any) { setEmuInstallMsg(err?.message || "Build switch failed") }
+			setEmuMsg(`${buildTitle(id ? emuBuilds.find(b => b.id === id) ?? { id } : { id: null })} running with saved wallet ${result.flashName}.`)
+		} catch (err: any) { setEmuMsg(err?.message || "Build switch failed") }
 		setInstallingEmu(false)
 	}
 	const handleEmuFilePick = useCallback(async (input: HTMLInputElement) => {
@@ -452,10 +455,10 @@ export function DeviceSettingsDrawer({ open, onClose, deviceState, onCheckForUpd
 		if (!file) return
 		const wantExt = IS_WINDOWS ? ".dll" : ".dylib"
 		if (!file.name.toLowerCase().endsWith(wantExt)) {
-			setEmuInstallMsg(`Pick a libkkemu${wantExt} file`)
+			setEmuMsg(`Pick a libkkemu${wantExt} file`)
 			return
 		}
-		setInstallingEmu(true); setEmuInstallMsg(null)
+		setInstallingEmu(true); setEmuMsg(null)
 		try {
 			const bytes = new Uint8Array(await file.arrayBuffer())
 			const CHUNK = 8192
@@ -468,14 +471,14 @@ export function DeviceSettingsDrawer({ open, onClose, deviceState, onCheckForUpd
 			// Start card for wallets emulatorListWallets returns, so with none it
 			// has nothing to click. Bootstrap one, same as the drag-drop path.
 			try { await rpcRequest("emulatorPair", undefined, 10000) } catch { /* may already be paired */ }
-			await rpcRequest("emulatorActivateBuild", { id: installed.buildId }, 30000)
+			await rpcRequest("emulatorActivateBuild", { id: installed.buildId }, 0)
 			await reloadEmuBuilds()
-			setEmuInstallMsg(`Build ${installed.buildId.slice(0, 12)} installed. Your selected wallet is retained.`)
+			setEmuMsg(`Build ${installed.buildId.slice(0, 12)} installed. Your selected wallet is retained.`)
 		} catch (err: any) {
-			setEmuInstallMsg(err?.message || "Install failed")
+			setEmuMsg(err?.message || "Install failed")
 		}
 		setInstallingEmu(false)
-	}, [reloadEmuBuilds])
+	}, [reloadEmuBuilds, setEmuMsg])
 
 	// Emulator wallet (seed) management — switch between saved seeds, generate
 	// or import a new one for the active flash, and reveal the active seed for
@@ -490,19 +493,23 @@ export function DeviceSettingsDrawer({ open, onClose, deviceState, onCheckForUpd
 	const [importMnemonic, setImportMnemonic] = useState("")
 	const [importingSeed, setImportingSeed] = useState(false)
 	const [revealingSeed, setRevealingSeed] = useState(false)
-	const [emuSeedMsg, setEmuSeedMsg] = useState<string | null>(null)
+	/** Asked in the page before a wallet goes: on the Mac, confirm() shows nothing and answers no. */
+	const [emuQuestion, setEmuQuestion] = useState<"wipe" | "delete" | "new" | "import" | null>(null)
 
 	const reloadEmuWallets = useCallback(async () => {
 		try { setEmuWallets(await rpcRequest<EmulatorWalletInfo[]>("emulatorListWallets", undefined, 10000)) }
-		catch (e: any) { console.error("emulatorListWallets:", e?.message); setEmuSeedMsg(`Wallet list refresh failed: ${e?.message || e}`) }
+		catch (e: any) { console.error("emulatorListWallets:", e?.message); setEmuMsg(`Wallet list refresh failed: ${e?.message || e}`) }
 	}, [])
 
 	useEffect(() => {
 		if (deviceState.isEmulator) reloadEmuWallets()
 	}, [deviceState.isEmulator, reloadEmuWallets])
 
-	const activeEmuWalletName = emuWallets.find((w) => w.isActive)?.name || "default"
-
+	const activeEmuWallet = emuWallets.find((w) => w.isActive)
+	const activeEmuWalletName = activeEmuWallet?.name || "default"
+	/** Another wallet may run by the time it is read. */
+	const sayOfWallet = (message: string) => setEmuMsg(`${activeEmuWalletName}: ${message}`)
+	const emuWalletLabel = (w: EmulatorWalletInfo) => walletTitle(w) === w.name ? w.name : `${walletTitle(w)} · ${w.name}`
 
 	// Wipe/Stop/Delete/Switch/New-Seed/Import-Seed all mutate the same live
 	// flash + dylib handle — mutually exclusive so a second click mid-flight
@@ -511,46 +518,74 @@ export function DeviceSettingsDrawer({ open, onClose, deviceState, onCheckForUpd
 
 	const switchEmuWallet = useCallback(async (name: string) => {
 		if (name === activeEmuWalletName) return
-		setSwitchingWallet(true); setEmuSeedMsg(null)
+		setSwitchingWallet(true); setEmuMsg(null)
 		try {
-			await rpcRequest("emulatorSwitchWallet", { name }, 30000)
+			await rpcRequest("emulatorSwitchWallet", { name }, 0)
 			await reloadEmuWallets()
-		} catch (e: any) { setEmuSeedMsg(e?.message || "Switch failed") }
+		} catch (e: any) { setEmuMsg(e?.message || "Switch failed") }
 		setSwitchingWallet(false)
 	}, [activeEmuWalletName, reloadEmuWallets])
 
 	const generateNewSeed = useCallback(async () => {
-		if (!confirm(`Wipe "${activeEmuWalletName}" and load a fresh ${newSeedWordCount}-word seed?`)) return
-		setCreatingNewSeed(true); setEmuSeedMsg(null)
+		setCreatingNewSeed(true); setEmuMsg(null)
 		try {
-			await rpcRequest("emulatorCreateWallet", { wordCount: newSeedWordCount }, 30000)
-			setEmuSeedMsg("New seed loaded. Back it up in the emulator window.")
+			await rpcRequest("emulatorCreateWallet", { wordCount: newSeedWordCount, replaces: activeEmuWalletName }, 0) // it answers once the words are written down
+			sayOfWallet("New seed loaded.")
 			await reloadEmuWallets()
-		} catch (e: any) { setEmuSeedMsg(e?.message || "Seed generation failed") }
+		} catch (e: any) { setEmuMsg(`${activeEmuWalletName} is unchanged. ${e?.message || "Seed generation failed"}`) } // its new words belong to nothing
 		setCreatingNewSeed(false)
-	}, [activeEmuWalletName, newSeedWordCount, reloadEmuWallets])
+	}, [newSeedWordCount, activeEmuWalletName, reloadEmuWallets, setEmuMsg])
 
 	const importCustomSeed = useCallback(async () => {
-		const mnemonic = importMnemonic.trim()
-		const wc = mnemonic.split(/\s+/).filter(Boolean).length
-		if (![12, 18, 24].includes(wc)) { setEmuSeedMsg(`Expected 12, 18, or 24 words, got ${wc}`); return }
-		if (!confirm(`Wipe "${activeEmuWalletName}" and load this seed?`)) return
-		setImportingSeed(true); setEmuSeedMsg(null)
+		setImportingSeed(true); setEmuMsg(null)
 		try {
-			await rpcRequest("emulatorImportWallet", { name: activeEmuWalletName, mnemonic }, 30000)
+			await rpcRequest("emulatorImportWallet", { name: activeEmuWalletName, mnemonic: importMnemonic.trim() }, 0)
 			setImportMnemonic("")
-			setEmuSeedMsg("Seed imported.")
+			sayOfWallet("Seed imported.")
 			await reloadEmuWallets()
-		} catch (e: any) { setEmuSeedMsg(e?.message || "Import failed") }
+		} catch (e: any) { setEmuMsg(`${activeEmuWalletName} is unchanged. ${e?.message || "Import failed"}`) }
 		setImportingSeed(false)
-	}, [activeEmuWalletName, importMnemonic, reloadEmuWallets])
+	}, [activeEmuWalletName, importMnemonic, reloadEmuWallets, setEmuMsg])
+	const askImport = () => {
+		const wc = importMnemonic.trim().split(/\s+/).filter(Boolean).length
+		if (![12, 18, 24].includes(wc)) { setEmuMsg(`Expected 12, 18, or 24 words, got ${wc}`); return }
+		setEmuQuestion("import")
+	}
+
+	const wipeEmulator = async () => {
+		setWiping(true); setEmuMsg(null)
+		try { await rpcRequest("wipeDevice", undefined, 0) }
+		catch (e: any) { sayOfWallet(e?.message || "Emulator wipe failed") }
+		setWiping(false)
+	}
+	const deleteEmuWallet = async () => {
+		setEmuMsg(null)
+		try { await rpcRequest("emulatorDeleteFlash", { name: activeEmuWalletName, stopIfRunning: true }, 0) }
+		catch (e: any) { sayOfWallet(e?.message || "Flash delete failed") }
+	}
+
+	const emuQuestions = {
+		wipe: { yes: uiText("Wipe Emulator"), then: wipeEmulator }, delete: { yes: uiText("Delete Flash"), then: deleteEmuWallet },
+		new: { yes: uiText("New Seed"), then: generateNewSeed }, import: { yes: uiText("Import Seed"), then: importCustomSeed },
+	}
+	/** Shown beside the button that asked. */
+	const emuQuestionFor = (...asked: Array<keyof typeof emuQuestions>) => activeEmuWallet && emuQuestion && asked.includes(emuQuestion) && (
+		<Box role="alertdialog" aria-label={emuQuestions[emuQuestion].yes} mt="3" p="3" border="1px solid" borderColor="kk.error" borderRadius="md"
+			onKeyDown={event => { if (event.key === "Escape") { event.stopPropagation(); setEmuQuestion(null) } }}>
+			<Text fontSize="sm" color="kk.textPrimary">{uiText("Delete {{wallet}} and its recovery phrase from this computer?", { wallet: emuWalletLabel(activeEmuWallet) })}</Text>
+			<Flex gap="2" mt="3" wrap="wrap">
+				<Button autoFocus size="xs" variant="outline" onClick={() => setEmuQuestion(null)}>{uiText("Cancel")}</Button>
+				<ActionButton size="xs" tone="rose" disabled={emuBusy} onClick={() => { setEmuQuestion(null); void emuQuestions[emuQuestion].then() }}>{emuQuestions[emuQuestion].yes}</ActionButton>
+			</Flex>
+		</Box>
+	)
 
     const revealSeed = useCallback(async () => {
-        setRevealingSeed(true); setEmuSeedMsg(null)
+        setRevealingSeed(true); setEmuMsg(null)
         try {
             await rpcRequest<{ seedDisplayed: true; flashName: string }>("emulatorRevealSeed", undefined, 0)
-            setEmuSeedMsg("Recovery phrase acknowledged in the emulator window.")
-        } catch (e: any) { setEmuSeedMsg(e?.message || "Unable to show recovery phrase") }
+            setEmuMsg("Recovery phrase acknowledged in the emulator window.")
+        } catch (e: any) { setEmuMsg(e?.message || "Unable to show recovery phrase") }
         finally { setRevealingSeed(false) }
     }, [])
 
@@ -828,7 +863,7 @@ export function DeviceSettingsDrawer({ open, onClose, deviceState, onCheckForUpd
 				</Flex>
 
 				{/* Content */}
-				<SettingsLayout category={settingsCategory} onChange={category => { setSettingsCategory(category); setWipeConfirm(false); setResetConfirm(false); setRemovePinConfirm(false) }}>
+				<SettingsLayout category={settingsCategory} onChange={category => { setSettingsCategory(category); setWipeConfirm(false); setResetConfirm(false); setRemovePinConfirm(false); setEmuQuestion(null) }}>
 
 					{/* ── Language & Currency ─────────────────────────── */}
 					<Section title={t("supportReport.title",{ns:"common",defaultValue:"Get help"})} category="general">
@@ -914,12 +949,13 @@ export function DeviceSettingsDrawer({ open, onClose, deviceState, onCheckForUpd
 
 					{/* ── Emulator ────────────────────────────────────── */}
 					{deviceState.isEmulator && (
-						<Section title={uiText("Emulator")} category="device">
+						/* A question that opens may scroll the page: the second click of a double-click would press whatever is there then. */
+						<Section title={uiText("Emulator")} category="device" onClickCapture={event => { if (event.detail > 1) event.stopPropagation() }}>
 							<VStack gap="2" align="stretch">
 								<Box bg="rgba(255,152,0,0.08)" border="1px solid" borderColor="rgba(255,152,0,0.3)" borderRadius="md" px="3" py="2">
 									<Text fontSize="xs" color="orange.300" fontWeight="600">{uiText("For Development Purposes Only")}</Text>
 								</Box>
-								<InfoRow label={uiText("Mode")} value="In-Process (dylib FFI)" />
+								<InfoRow label={uiText("Mode")} value="Own process" />
 								<InfoRow label={uiText("Transport")} value="Ring Buffer" />
 								<InfoRow label={uiText("Firmware")} value={deviceState.firmwareVersion || "—"} />
 								<InfoRow label={uiText("Flash")} value={activeEmuWalletName} />
@@ -930,15 +966,8 @@ export function DeviceSettingsDrawer({ open, onClose, deviceState, onCheckForUpd
 								<Button
 									size="sm" variant="outline" borderColor="kk.border" color="kk.textSecondary" px="4" py="2"
 									_hover={{ borderColor: "orange.400", color: "orange.400" }}
-									onClick={async () => {
-										try {
-											setWiping(true)
-											await rpcRequest("wipeDevice", undefined, 30000)
-										} catch (e: any) {
-											console.error("Emulator wipe failed:", e?.message)
-										} finally { setWiping(false) }
-									}}
-									disabled={wiping || emuBusy}
+									onClick={() => setEmuQuestion("wipe")}
+									disabled={!activeEmuWallet || emuBusy}
 								>
 									{wiping ? uiText("Wiping...") : uiText("Wipe Emulator")}
 								</Button>
@@ -957,17 +986,8 @@ export function DeviceSettingsDrawer({ open, onClose, deviceState, onCheckForUpd
 								<Button
 									size="sm" variant="outline" borderColor="kk.border" color="kk.textSecondary" px="4" py="2"
 									_hover={{ borderColor: "kk.error", color: "kk.error" }}
-									onClick={async () => {
-										// Only ever the wallet that is running, and say which one.
-										const name = emuWallets.find((w) => w.isActive)?.name
-										if (!name || !confirm(`Delete emulator wallet "${name}" and stop? This erases its seed from this computer. This can't be undone.`)) return
-										try {
-											await rpcRequest("emulatorDeleteFlash", { name, stopIfRunning: true }, 5000)
-										} catch (e: any) {
-											console.error("Flash delete failed:", e?.message)
-										}
-									}}
-									disabled={emuBusy}
+									onClick={() => setEmuQuestion("delete")}
+									disabled={!activeEmuWallet || emuBusy}
 								>{uiText("Delete Flash")}</Button>
 								<Button
 									size="sm" variant="outline" borderColor="kk.border" color="kk.textSecondary" px="4" py="2"
@@ -986,8 +1006,8 @@ export function DeviceSettingsDrawer({ open, onClose, deviceState, onCheckForUpd
 										<EmulatorBuildOptions builds={emuBuilds} next={emuNextBuild} showId />
 									</chakra.select>
 								)}
-								{emuInstallMsg && <Text fontSize="xs" color="kk.textSecondary">{emuInstallMsg}</Text>}
 							</Flex>
+							{emuQuestionFor("wipe", "delete")}
 
 							<AlphaReviewPanel />
 
@@ -1003,7 +1023,7 @@ export function DeviceSettingsDrawer({ open, onClose, deviceState, onCheckForUpd
 										borderRadius="md" fontSize="xs" px="2" py="1"
 									>
 										{emuWallets.map((w) => (
-											<option key={w.name} value={w.name}>{walletTitle(w)}{walletTitle(w) !== w.name ? ` · ${w.name}` : ""}{w.firmwareVersion ? ` (fw ${w.firmwareVersion})` : ""}</option>
+											<option key={w.name} value={w.name}>{emuWalletLabel(w)}{w.firmwareVersion ? ` (fw ${w.firmwareVersion})` : ""}</option>
 										))}
 									</chakra.select>
 								</Flex>
@@ -1034,7 +1054,7 @@ export function DeviceSettingsDrawer({ open, onClose, deviceState, onCheckForUpd
 													</Box>
 												))}
 											</Flex>
-											<Button size="xs" variant="outline" onClick={generateNewSeed} disabled={emuBusy}>
+											<Button size="xs" variant="outline" onClick={() => setEmuQuestion("new")} disabled={!activeEmuWallet || emuBusy}>
 												{creatingNewSeed ? uiText("Generating…") : uiText("New Seed")}
 											</Button>
 										</Flex>
@@ -1048,7 +1068,7 @@ export function DeviceSettingsDrawer({ open, onClose, deviceState, onCheckForUpd
 												w="100%" rows={2} p={2} bg="var(--ink-1)" color="white" borderWidth="1px" borderColor="gray.700"
 												borderRadius="md" fontSize="xs" fontFamily="mono" resize="none"
 											/>
-											<Button size="xs" variant="outline" alignSelf="flex-start" onClick={importCustomSeed} disabled={emuBusy || !importMnemonic.trim()}>
+											<Button size="xs" variant="outline" alignSelf="flex-start" onClick={askImport} disabled={!activeEmuWallet || emuBusy || !importMnemonic.trim()}>
 												{importingSeed ? uiText("Importing…") : uiText("Import Seed")}
 											</Button>
 										</VStack>
@@ -1060,7 +1080,7 @@ export function DeviceSettingsDrawer({ open, onClose, deviceState, onCheckForUpd
                                             </Button>
                                         </VStack>
 
-										{emuSeedMsg && <Text fontSize="xs" color="kk.textSecondary">{emuSeedMsg}</Text>}
+										{emuQuestionFor("new", "import")}
 									</VStack>
 								)}
 							</Box>
@@ -1974,7 +1994,9 @@ export function DeviceSettingsDrawer({ open, onClose, deviceState, onCheckForUpd
 							{t("wipeWarning")}
 						</Text>
 						{!wipeConfirm ? (
-							<Button size="sm" variant="outline" borderColor="kk.error" color="kk.error" px="4" py="2" _hover={{ bg: "rgba(255,23,68,0.1)" }} onClick={() => setWipeConfirm(true)}>
+							<Button size="sm" variant="outline" borderColor="kk.error" color="kk.error" px="4" py="2" _hover={{ bg: "rgba(255,23,68,0.1)" }}
+								disabled={deviceState.isEmulator && (!activeEmuWallet || emuBusy)}
+								onClick={() => { if (deviceState.isEmulator) { setSettingsCategory("device"); setEmuQuestion("wipe") } else setWipeConfirm(true) }}>
 								{t("wipeDevice")}
 							</Button>
 						) : (

@@ -101,7 +101,7 @@ describe('a selected emulator firmware that is not available', () => {
     selectEmulatorBuild('d'.repeat(64), f.home)
     const run = Bun.spawnSync([process.execPath, '-e', `
       const { initEmulator } = await import(${JSON.stringify(join(import.meta.dir, '..', 'src/bun/emulator.ts'))})
-      console.log(JSON.stringify(initEmulator('fixture-wallet')))`], { env: { ...process.env, HOME: f.home }, stdout: 'pipe', stderr: 'pipe' })
+      console.log(JSON.stringify(await initEmulator('fixture-wallet')))`], { env: { ...process.env, HOME: f.home }, stdout: 'pipe', stderr: 'pipe' })
     const status = JSON.parse(run.stdout.toString().trim().split('\n').at(-1)!)
     if (process.platform === 'darwin' || process.platform === 'win32') {
       expect(status.state).toBe('error')

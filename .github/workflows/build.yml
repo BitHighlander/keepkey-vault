@@ -1349,6 +1349,12 @@ jobs:
           cd projects/keepkey-vault
           bun monero-cli/package-smoke.ts --app-dir="$PWD/_build/dev-win-x64/keepkey-vault-dev/Resources/app"
 
+      - name: Smoke-test the packaged emulator process with the packaged Bun
+        shell: bash
+        run: |
+          cd projects/keepkey-vault
+          KK_EMU_APP="$PWD/_build/dev-win-x64/keepkey-vault-dev/Resources/app" _build/dev-win-x64/keepkey-vault-dev/bin/bun.exe test tests/emulator/23-child-alone.test.ts
+
       - name: Upload Windows build
         if: always()
         uses: actions/upload-artifact@v4

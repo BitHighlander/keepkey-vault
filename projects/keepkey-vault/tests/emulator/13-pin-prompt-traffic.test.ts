@@ -5,78 +5,40 @@
  *
  * KK_EMU_DYLIB=/path/to/libkkemu.dylib bun test tests/emulator/13-pin-prompt-traffic.test.ts
  *
- * The real EngineController, EmulatorTransportDelegate and hdwallet run over
- * the dylib's FFI. Only src/bun/emulator.ts is replaced: same exports, but the
- * flashes are in-memory buffers, so nothing under ~/.keepkey is read or written.
- * Public test seeds only.
+ * The real EngineController, EmulatorTransportDelegate, hdwallet, emulator.ts and
+ * emulator-keychain.ts, the library in its own process. The wallets live in a home
+ * of their own (own-home.ts). Public test seeds only.
  */
 import {afterAll, afterEach, describe, expect, mock, setSystemTime, test} from 'bun:test'
-import {dlopen, FFIType, ptr} from 'bun:ffi'
+import {dlopen} from 'bun:ffi'
 import {EventEmitter} from 'node:events'
 import {existsSync} from 'node:fs'
 import * as core from '@keepkey/hdwallet-core'
 import * as Messages from '@keepkey/device-protocol/lib/messages_pb'
-import { assertPinDisplay, pinDisplaySymbols } from './pin-display'
+import { chooseLibrary, inOwnHome } from './own-home'
+import { assertPinDisplay, pinFontSymbols } from './pin-display'
 import {EMULATOR_UNLOCK_FIRST_REPLY_MS, EMULATOR_UNLOCK_TIMEOUT_MESSAGE} from '../../src/bun/pin-unlock'
 
 const library = process.env.KK_EMU_DYLIB
 if (!library || !existsSync(library)) throw new Error('Set KK_EMU_DYLIB to the firmware library under test')
+const own = inOwnHome(import.meta.path)
+if (own) chooseLibrary(library)
 const SEED_A = 'all all all all all all all all all all all all'
 const SEED_B = 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about'
 const ETH_A = '0x73d0385f4d8e00c5e6504c6030f47bf6212736a8'
 const ETH_B = '0x9858effd232b4033e47d90003d41ec34ecaeda94'
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 
-// ── src/bun/emulator.ts, minus the keychain ──────────────────────────────
-let ffi: any = null
-let instance = 0
-let instances = 0
-let activeName = 'default'
-const flashes = new Map<string, Buffer>()
-const emu = {
-  initEmulator(name = 'default') {
-    activeName = name
-    if (!flashes.has(name)) flashes.set(name, Buffer.alloc(1 << 20, 0xff))
-    ffi = dlopen(library!, {
-      kkemu_init: {args: [FFIType.ptr, FFIType.u64], returns: FFIType.i32},
-      kkemu_shutdown: {args: [], returns: FFIType.void},
-      kkemu_start: {args: [], returns: FFIType.i32},
-      kkemu_write: {args: [FFIType.ptr, FFIType.u64, FFIType.i32], returns: FFIType.i32},
-      kkemu_read: {args: [FFIType.ptr, FFIType.u64, FFIType.i32], returns: FFIType.i32},
-      ...pinDisplaySymbols,
-    })
-    if (ffi.symbols.kkemu_init(ptr(flashes.get(name)!), 1 << 20) || ffi.symbols.kkemu_start()) throw new Error('kkemu init')
-    instance = ++instances
-    return emu.getEmulatorStatus()
-  },
-  stopEmulator() {
-    if (ffi) { ffi.symbols.kkemu_shutdown(); ffi.close(); ffi = null }
-    instance = 0
-    return emu.getEmulatorStatus()
-  },
-  getEmulatorStatus: () => ({state: ffi ? 'running' : 'stopped', bridgeReady: !!ffi}) as any,
-  getEmulatorInstance: () => instance,
-  getActiveFlashName: () => activeName,
-  emuWrite: (data: Uint8Array, iface: number) => !!ffi && ffi.symbols.kkemu_write(ptr(data), data.length, iface) === 0,
-  emuRead(iface: number) {
-    if (!ffi) return null
-    const b = new Uint8Array(64)
-    return ffi.symbols.kkemu_read(ptr(b), 64, iface) > 0 ? b : null
-  },
-  flushRingBuffers() {
-    while (emu.emuRead(0)) { /* drain */ }
-    while (emu.emuRead(1)) { /* drain */ }
-  },
-}
+// The digits' shapes come from the same library, which is opened here but never started.
+const fonts = dlopen(library, pinFontSymbols)
 
 mock.module('@keepkey/hdwallet-keepkey-nodehid', () => ({HIDKeepKeyAdapter: {useKeyring: () => ({})}}))
 mock.module('@keepkey/hdwallet-keepkey-nodewebusb', () => ({NodeWebUSBKeepKeyAdapter: {useKeyring: () => ({})}}))
 mock.module('usb', () => ({usb: new EventEmitter()}))
 mock.module('electrobun/bun', () => ({Utils: {paths: {userData: '/tmp/kk-pin-traffic-test-unused'}}}))
 mock.module('electrobun/main/utils', () => ({ paths: { get userData() { throw new Error('PIN fixture must not open wallet storage') } } }))
-mock.module('../../src/bun/emulator', () => emu)
-mock.module('../../src/bun/emulator-keychain', () => ({hasMnemonic: () => false, loadMnemonic: () => null}))
 
+const emu = await import('../../src/bun/emulator')
 const {EngineController} = await import('../../src/bun/engine-controller')
 const {EmulatorKeepKeyAdapter, writeDecision} = await import('../../src/bun/emulator-transport')
 
@@ -92,8 +54,8 @@ afterAll(() => { console.log = realLog; console.warn = realWarn; console.error =
 
 /** Boot `name` once from blank flash, load a seed through a throwaway connection, leave it locked. */
 async function makeWallet(name: string, seed: string, pin: string, passphrase = false) {
-  flashes.delete(name)
-  emu.initEmulator(name)
+  emu.deleteFlash(name)
+  expect((await emu.initEmulator(name)).state).toBe('running')
   const keyring = new core.Keyring()
   const adapter = EmulatorKeepKeyAdapter.useKeyring(keyring)
   const wallet: any = await adapter.pairRawDevice(await adapter.getDevice(), true)
@@ -101,10 +63,10 @@ async function makeWallet(name: string, seed: string, pin: string, passphrase = 
   await wallet.loadDevice({mnemonic: seed, pin, passphrase, skipChecksum: false, label: name})
   await wallet.clearSession()
   await wallet.transport.disconnect()
-  emu.stopEmulator()
+  await emu.stopEmulator()
 }
 
-/** DebugLinkGetState over iface 1, straight to the FFI: never through the engine's transport. */
+/** DebugLinkGetState over iface 1, straight to the emulator: never through the engine's transport. */
 async function pinMatrix(): Promise<string> {
   const req = new Uint8Array(64)
   req.set([0x3f, 0x23, 0x23, 0, 101, 0, 0, 0, 0])
@@ -151,7 +113,7 @@ let pinErrors: Array<{code: number}>
 let unlocks: Promise<void>[]
 
 async function connect(name: string) {
-  emu.initEmulator(name)
+  expect((await emu.initEmulator(name)).state).toBe('running')
   await engine.connectEmulator()
   await sleep(20)
   expect(pins).toEqual([]) // Connecting a locked wallet must not ask for its PIN.
@@ -208,7 +170,7 @@ async function enterPin(pin: string, verifyDisplay = false) {
   await until(() => pins.length > 0, 'PIN request')
   pins.shift()
   const matrix = await pinMatrix()
-  if (verifyDisplay) await assertPinDisplay(ffi, matrix)
+  if (verifyDisplay) await assertPinDisplay(fonts.symbols, emu.emuPopFrames, matrix)
   await engine.sendPin(pin.split('').map(d => matrix.indexOf(d) + 1).join(''))
 }
 
@@ -218,14 +180,12 @@ const unknownMessages = () => logs.filter(l => /Unknown message|Unexpected messa
 afterEach(async () => {
   setSystemTime()
   try { engine?.disconnectEmulator() } catch {}
-  emu.stopEmulator()
+  await emu.stopEmulator()
   expect((await settled(Promise.allSettled(unlocks ?? []), 2000)).state).toBe('resolved')
   await sleep(50)
 })
 
-afterAll(() => { for (const f of flashes.values()) f.fill(0) })
-
-describe('PIN prompt on real emulator firmware', () => {
+describe.skipIf(!own)('PIN prompt on real emulator firmware', () => {
   test('all nine OLED digits are visible for current PIN entry and after a wrong PIN', async () => {
     await makeWallet('wrong', SEED_A, '1234')
     newEngine()
@@ -294,7 +254,7 @@ describe('PIN prompt on real emulator firmware', () => {
     // index.ts emulatorSwitchWallet: window closed, engine let go, emulator stopped, next flash booted.
     const t0 = Date.now()
     engine.disconnectEmulator()
-    emu.stopEmulator()
+    await emu.stopEmulator()
     pins.length = 0
     await connect('switch-b')
     expect(Date.now() - t0).toBeLessThan(5000)
@@ -321,7 +281,7 @@ describe('PIN prompt on real emulator firmware', () => {
     await until(() => pins.length > 0, 'PIN request')
     const prompt = engine.unlockRequest
     engine.disconnectEmulator()
-    emu.stopEmulator()
+    void emu.stopEmulator()
     expect((await settled(prompt, 1000)).state).toBe('rejected')
     expect((await settled(oldUnlock, 1000)).state).toBe('rejected')
     // The same wallet comes back and unlocks.
@@ -341,7 +301,7 @@ describe('PIN prompt on real emulator firmware', () => {
     const unlock = requestUnlock()
     await until(() => pins.length > 0, 'PIN request')
     const prompt = engine.unlockRequest
-    emu.stopEmulator() // cleanupAndQuit: stopEmulator(), no disconnectEmulator()
+    void emu.stopEmulator() // cleanupAndQuit: stopEmulator(), no disconnectEmulator()
     expect((await settled(prompt, 1000)).state).toBe('rejected')
     expect((await settled(unlock, 1000)).state).toBe('rejected')
   }, 30_000)
@@ -479,6 +439,28 @@ describe('PIN prompt on real emulator firmware', () => {
     await until(() => state() === 'ready', 'unlock')
     expect(states).not.toContain('error')
     expect(unknownMessages()).toEqual([])
+  }, 60_000)
+
+  test('a stop during that countdown is quick, and does not take the wrong tries back', async () => {
+    await makeWallet('tries', SEED_A, '1234')
+    newEngine()
+    await connect('tries')
+    void requestUnlock()
+    for (let i = 0; i < 3; i++) {
+      await enterPin('1111')
+      await until(() => pinErrors.length === i + 1, `wrong PIN ${i + 1}`)
+    }
+    await sleep(100) // it counts now, and holds its lock
+    const stopped = Date.now()
+    engine.disconnectEmulator()
+    await emu.stopEmulator()
+    expect(Date.now() - stopped).toBeLessThan(1500)
+    pins.length = 0
+    await connect('tries')
+    const asked = Date.now()
+    void requestUnlock()
+    await until(() => pins.length > 0, 'PIN request after the countdown', 15_000)
+    expect(Date.now() - asked).toBeGreaterThan(6000)
   }, 60_000)
 
   test('an unanswered PIN keeps waiting past the wire deadline, then accepts the user input', async () => {

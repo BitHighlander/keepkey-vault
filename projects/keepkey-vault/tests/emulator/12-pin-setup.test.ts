@@ -14,7 +14,7 @@ import {existsSync, writeFileSync} from 'node:fs'
 import * as core from '@keepkey/hdwallet-core'
 import {Transport, create, type TransportDelegate} from '@keepkey/hdwallet-keepkey'
 import * as Messages from '@keepkey/device-protocol/lib/messages_pb'
-import { assertPinDisplay, pinDisplaySymbols } from './pin-display'
+import { assertPinDisplay, pinFontSymbols } from './pin-display'
 
 const library = process.env.KK_EMU_DYLIB
 if (!library || !existsSync(library)) throw new Error('Set KK_EMU_DYLIB to the firmware library under test')
@@ -41,7 +41,7 @@ mock.module('../../src/bun/emulator', () => ({
   emuRead: () => { throw new Error('Unexpected saved-emulator access in anonymous PIN setup fixture') },
   emuWrite: () => { throw new Error('Unexpected saved-emulator access in anonymous PIN setup fixture') },
 }))
-mock.module('../../src/bun/emulator-keychain', () => ({hasMnemonic: () => false, loadMnemonic: () => null}))
+mock.module('../../src/bun/emulator-keychain', () => ({forgetSeeds() {}, hasMnemonic: () => false, loadMnemonic: () => null}))
 mock.module('../../src/bun/emulator-window', () => ({
   emuInteractiveConfirm: async (fn: () => Promise<unknown>, details: {operation: string}, delegate: Delegate) => {
     gateCalls.push(details.operation)
@@ -66,7 +66,8 @@ function openLibrary() {
     kkemu_stop: {args: [], returns: FFIType.void},
     kkemu_write: {args: [FFIType.ptr, FFIType.u64, FFIType.i32], returns: FFIType.i32},
     kkemu_read: {args: [FFIType.ptr, FFIType.u64, FFIType.i32], returns: FFIType.i32},
-    ...pinDisplaySymbols,
+    kkemu_pop_frame: {args: [FFIType.ptr], returns: FFIType.i32},
+    ...pinFontSymbols,
   })
 }
 
@@ -138,7 +139,12 @@ async function assertPinDigitsVisible() {
   // wallet or copy the matrix into Desktop's UI. It stays an OLED-only input.
   const matrix = state.message.matrix as string
   expect(matrix.split('').sort().join('')).toBe('123456789')
-  await assertPinDisplay(ffi, matrix)
+  const newFrames = () => {
+    const frames: Uint8Array[] = []
+    for (let frame; frames.length < 64 && ffi.symbols.kkemu_pop_frame(ptr(frame = new Uint8Array(2048)));) frames.push(frame)
+    return frames
+  }
+  await assertPinDisplay(ffi.symbols, newFrames, matrix)
 }
 
 function run(operation: () => Promise<unknown>) {

@@ -433,7 +433,7 @@ import { addClearSignProvider, listClearSignProviders, removeClearSignProvider, 
 import { supportsCertifiedClearSign } from "./solana-certified-policy"
 import { configureProductionRootTrust } from "../shared/certified-evm-envelope"
 import { emulatorClearSignTestRoot } from "./emulator-library"
-import { emulatorDeclaredClearSignRoot, emulatorReadsClearSignTestRoot, getLoadedEmulatorLibPath, getLoadedEmulatorLibrarySha256, getEmulatorInstance } from "./emulator"
+import { emulatorDeclaredClearSignRoot, emulatorReadsClearSignTestRoot, getEmulatorStatus, getLoadedEmulatorLibPath, getLoadedEmulatorLibrarySha256, getEmulatorInstance, onEmulatorLost } from "./emulator"
 import { DEFAULT_CLEARSIGN_SERVICE_URL } from "./solana-certified-registry"
 import { createRpcAltFetcher } from "./solana-alt"
 import { createProviderKeySession } from "./clearsign-provider-session"
@@ -2667,9 +2667,9 @@ async function emulatorSessionDeps(): Promise<import('./emulator-session').Emula
 	const { openEmulatorWindow, closeEmulatorWindow } = await import('./emulator-window')
 	return {
 		getEmulatorStatus: emu.getEmulatorStatus, getActiveFlashName: emu.getActiveFlashName,
-		stopEmulator: emu.stopEmulator, initEmulator: emu.initEmulator,
+		stopEmulator: emu.stopEmulator, initEmulator: emu.initEmulator, replaceWallet: emu.replaceWallet, walletRewritten: emu.walletRewritten,
 		openWindow: openEmulatorWindow, closeWindow: closeEmulatorWindow,
-		connectEmulator: () => engine.connectEmulator(), disconnectEmulator: () => engine.disconnectEmulator(),
+		connectEmulator: () => engine.connectEmulator(true), disconnectEmulator: () => engine.disconnectEmulator(),
 		firmwareVersion: () => engine.getDeviceState().firmwareVersion || undefined,
 		listFlashImages, library: emu.getRuntimeLibrary, builds: () => listEmulatorBuilds(),
 	}
@@ -2685,6 +2685,25 @@ async function emulatorSessionDeps(): Promise<import('./emulator-session').Emula
 async function emuConfirmOp(fn: () => Promise<any>, _confirmCount = 2): Promise<any> {
 	const { emuGatedConfirm } = await import('./emulator-window')
 	return emuGatedConfirm(fn, engine.emuDelegate, { interactive: false })
+}
+
+/** Stop the emulator because someone asked for it. The start screen may be up already, so it is told. */
+async function stopEmulatorForGood() {
+	const { getEmulatorStatus, stopEmulator } = await import('./emulator')
+	const { closeEmulatorWindow } = await import('./emulator-window')
+	const { stopEmulatorWallet } = await import('./emulator-session')
+	await stopEmulatorWallet({ stopEmulator, closeWindow: closeEmulatorWindow, disconnectEmulator: () => engine.disconnectEmulator() })
+	const status = getEmulatorStatus()
+	try { rpc.send['emulator-status'](status) } catch { /* webview not ready yet */ }
+	return status
+}
+
+/** Put another recovery phrase on the running emulator wallet (emulator-session.ts). */
+async function putSeedOnEmulator(seed: import('./emulator-session').EmulatorSeed, last?: () => Promise<unknown>): Promise<void> {
+	const { loadEmulatorSeed } = await import('./emulator-session')
+	await loadEmulatorSeed({
+		...await emulatorSessionDeps(), engine, emulator: await import('./emulator'), db: await import('./db'), confirm: emuConfirmOp,
+	}, seed, last)
 }
 
 // Research signing only runs on a verified signing-enabled emulator build (never in signed releases).
@@ -4102,29 +4121,6 @@ function rearmPendingWatches(scannedWalletId: string): void {
 }
 
 
-// Race engine.getEmulatorMnemonic() against a 3s deadline. The DebugLink
-// read can hang on the dylib path (documented in emu-7.15-debugging.md),
-// and a hung verify must NOT block create/import/loadDevice forever — but
-// a timeout is a verification failure, not silently OK, since shipping a
-// wallet without confirming the firmware really holds the seed leads to
-// users backing up unrecoverable phrases.
-async function raceVerifyMnemonic(expected: string): Promise<{ ok: true } | { ok: false; reason: string }> {
-	return Promise.race<{ ok: true } | { ok: false; reason: string }>([
-		engine.getEmulatorMnemonic()
-			.then((actual): { ok: true } | { ok: false; reason: string } => {
-				if (!actual) return { ok: false, reason: 'firmware returned no mnemonic via DebugLink' }
-				if (actual.trim() !== expected.trim()) {
-					return { ok: false, reason: 'firmware mnemonic does not match expected seed' }
-				}
-				return { ok: true }
-			})
-			.catch(err => ({ ok: false as const, reason: `verify error: ${err?.message || err}` })),
-		new Promise<{ ok: false; reason: string }>(resolve =>
-			setTimeout(() => resolve({ ok: false, reason: 'verify timed out after 3s' }), 3000)
-		),
-	])
-}
-
 /**
  * Run a fresh Orchard scan before any Zcash send/shield/deshield. The sidecar's
  * note set is whatever was true at `synced_to`; if that's behind the chain tip,
@@ -5369,79 +5365,7 @@ const rpc = BrowserView.defineRPC<VaultRPCSchema>({
 			resetDevice: async (params) => { await engine.resetDevice(params) },
 			recoverDevice: async (params) => { await engine.recoverDevice(params) },
 			loadDevice: async (params) => {
-				if (engine.isEmulator) {
-					const { saveMnemonic, deleteMnemonic } = await import('./emulator-keychain')
-					const { getActiveFlashName, deleteFlash, stopEmulator } = await import('./emulator')
-					const { deleteEmulatorWalletMeta, deleteDeviceSnapshot } = await import('./db')
-					const flashName = getActiveFlashName()
-
-					// Save mnemonic FIRST — connectEmulator's auto-reload (stale
-					// storage key recovery) will pick up the NEW seed instead of
-					// the previously saved one.
-					if (params.mnemonic) {
-						console.log('[Vault] Saving new mnemonic before load (flash=%s)', flashName)
-						saveMnemonic(flashName, params.mnemonic)
-					}
-
-					try {
-						// Firmware rejects loadDevice on an already-initialized device.
-						// Wipe first so the new mnemonic actually takes effect.
-						if (engine.getCachedFeaturesSnapshot()?.initialized) {
-							console.log('[Vault] Emulator already initialized — wiping before loadDevice')
-							await emuConfirmOp(() => engine.wallet!.wipe())
-							const { flushRingBuffers } = await import('./emulator')
-							flushRingBuffers()
-							// connectEmulator may auto-reload our just-saved mnemonic
-							// via the stale-storage-key recovery path.
-							await engine.connectEmulator()
-						}
-
-						// If auto-reload already initialized the device with the new
-						// seed, skip the manual loadDevice — firmware would reject it.
-						if (!engine.getCachedFeaturesSnapshot()?.initialized) {
-							await emuConfirmOp(() => engine.loadDevice({ ...params, skipRefresh: true }))
-						} else {
-							console.log('[Vault] Device already initialized after reconnect — skipping manual loadDevice')
-						}
-
-						// Drain stale ButtonAck + reconnect for clean transport
-						const { flushRingBuffers: flush } = await import('./emulator')
-						flush()
-						await engine.connectEmulator()
-
-						// Verify the firmware actually holds the mnemonic we loaded.
-						// MUST be fatal — same contract as create/import. Wrap in a
-						// 3s race so a stuck DebugLink doesn't block the RPC, but
-						// treat the timeout as a verification failure so the wizard
-						// doesn't silently advance with an unverified wallet.
-						if (params.mnemonic) {
-							const expected = params.mnemonic
-							const verifyResult = await raceVerifyMnemonic(expected)
-							if (!verifyResult.ok) {
-								throw new Error(`Seed verification failed — ${verifyResult.reason}`)
-							}
-							console.log('[Vault] SEED VERIFY OK — firmware mnemonic matches loaded seed')
-						}
-						return
-					} catch (err) {
-						// Rollback the saved mnemonic + persisted metadata so
-						// connectEmulator's auto-reload can't silently resurrect a
-						// wallet the wizard reported as failed.
-						console.error('[Vault] loadDevice failed, rolling back:', (err as Error).message)
-						const deviceId = engine.getCachedFeaturesSnapshot()?.deviceId
-						try {
-							const { closeEmulatorWindow } = await import('./emulator-window')
-							closeEmulatorWindow()
-						} catch {}
-						try { engine.disconnectEmulator() } catch {}
-						try { stopEmulator() } catch {}
-						try { deleteMnemonic(flashName) } catch {}
-						try { deleteFlash(flashName) } catch {}
-						try { deleteEmulatorWalletMeta(flashName) } catch {}
-						if (deviceId) { try { deleteDeviceSnapshot(deviceId) } catch {} }
-						throw err
-					}
-				}
+				if (engine.isEmulator) return putSeedOnEmulator(params)
 				await engine.loadDevice(params)
 			},
 			verifySeed: async (params) => { return await engine.verifySeed(params) },
@@ -5998,6 +5922,7 @@ const rpc = BrowserView.defineRPC<VaultRPCSchema>({
 				return { ok: true }
 			},
 			wipeDevice: async () => {
+				if (engine.isEmulator) (await import('./emulator-session')).refuseWhileSeedLoads()
 				const outcome = await engine.wipeDevice(engine.isEmulator ? emuConfirmOp : undefined)
 				return outcome === 'deferred' ? { success: false, deferred: true } : { success: true }
 			},
@@ -9466,7 +9391,7 @@ const rpc = BrowserView.defineRPC<VaultRPCSchema>({
 				// (version string may not be populated yet at call time)
 				// On the emulator, route the device-signing call through emuSigningOp so the
 				// confirm UI pops + ButtonAck/DLD get pre-written. Without this the firmware
-				// busy-loops in confirm_helper() and the watchdog SIGKILLs the bun process.
+				// waits in confirm_helper() for a press that nobody can make.
 				const signWrap = engine.isEmulator
 					? <T,>(fn: () => Promise<T>) => emuSigningOp(fn, {
 						operation: 'zcashShieldedSend', chain: 'Zcash',
@@ -10127,16 +10052,9 @@ const rpc = BrowserView.defineRPC<VaultRPCSchema>({
 				// on so the user keeps UI to retry. Hiding a live emulator with
 				// no way out is worse than surfacing a shutdown error.
 				if (!params.enabled && emulatorEnabled) {
-					const { getEmulatorStatus, stopEmulator } = await import('./emulator')
-					if (getEmulatorStatus().state === 'running') {
-						const { closeEmulatorWindow } = await import('./emulator-window')
-						closeEmulatorWindow()
-						engine.disconnectEmulator()
-						stopEmulator()
-						const after = getEmulatorStatus()
-						if (after.state !== 'stopped') {
-							throw new Error(`Emulator could not be stopped (state=${after.state}); flag unchanged`)
-						}
+					const after = await stopEmulatorForGood()
+					if (after.state !== 'stopped') {
+						throw new Error(after.error ?? `Emulator could not be stopped (state=${after.state}); flag unchanged`)
 					}
 				}
 				emulatorEnabled = params.enabled
@@ -12089,7 +12007,7 @@ const rpc = BrowserView.defineRPC<VaultRPCSchema>({
 				const { selectedEmulatorBuild, resolveEmulatorWalletName, selectEmulatorWallet } = await import('./emulator-library')
 				const selected = selectedEmulatorBuild()
 				const flashName = resolveEmulatorWalletName({ explicit: params?.flashName, buildId: selected })
-				const status = initEmulator(flashName)
+				const status = await initEmulator(flashName)
 				if (status.state !== 'running') throw new Error(status.error || 'Emulator failed to start')
 				// Open the emulator device window
 				const { openEmulatorWindow } = await import('./emulator-window')
@@ -12101,11 +12019,7 @@ const rpc = BrowserView.defineRPC<VaultRPCSchema>({
 			},
 			emulatorStop: async () => {
 				if (!emulatorEnabled) throw new Error('Emulator is disabled')
-				const { closeEmulatorWindow } = await import('./emulator-window')
-				closeEmulatorWindow()
-				const { stopEmulator } = await import('./emulator')
-				engine.disconnectEmulator()
-				return stopEmulator()
+				return stopEmulatorForGood()
 			},
 			emulatorSave: async () => {
 				if (!emulatorEnabled) throw new Error('Emulator is disabled')
@@ -12144,8 +12058,8 @@ const rpc = BrowserView.defineRPC<VaultRPCSchema>({
 			},
 			emulatorShowWindow: async () => {
 				if (!emulatorEnabled) throw new Error('Emulator is disabled')
-				const { getEmulatorStatus } = await import('./emulator')
-				if (getEmulatorStatus().state !== 'running') throw new Error('The emulator is not running')
+				const { getEmulatorInstance } = await import('./emulator')
+				if (!getEmulatorInstance()) throw new Error('The emulator is not running') // or it is just stopping
 				const { showEmulatorWindow } = await import('./emulator-window')
 				return { window: showEmulatorWindow() }
 			},
@@ -12214,11 +12128,9 @@ const rpc = BrowserView.defineRPC<VaultRPCSchema>({
 			},
 			emulatorDeleteFlash: async (params) => {
 				if (!emulatorEnabled) throw new Error('Emulator is disabled')
-				const { deleteFlash, getEmulatorStatus, getActiveFlashName, stopEmulator } = await import('./emulator')
-				const { deleteMnemonic } = await import('./emulator-keychain')
+				const { deleteFlash, getEmulatorStatus, getActiveFlashName } = await import('./emulator')
 				const { deleteEmulatorWalletMeta, getAllEmulatorWalletMeta, deleteDeviceSnapshot } = await import('./db')
-				const { deleteEmulatorWallet } = await import('./emulator-session')
-				const { closeEmulatorWindow } = await import('./emulator-window')
+				const { currentWallet, deleteEmulatorWallet } = await import('./emulator-session')
 				const { selectedEmulatorWallet, clearSelectedEmulatorWallet } = await import('./emulator-library')
 				// Look up the deviceId BEFORE deleting metadata so we can purge
 				// all keyed-by-deviceId data (balances, cached_pubkeys, reports,
@@ -12228,16 +12140,15 @@ const rpc = BrowserView.defineRPC<VaultRPCSchema>({
 				// deviceId that no longer maps to anything.
 				const meta = getAllEmulatorWalletMeta().find(m => m.name === params.name)
 				await deleteEmulatorWallet({
-					isRunning: (name) => getEmulatorStatus().state === 'running' && getActiveFlashName() === name,
+					isRunning: (name) => currentWallet({ getEmulatorStatus, getActiveFlashName }) === name,
 					prepare: async () => {
 						if (!meta?.deviceId) return
 						await revokeKnownWalletMonitoring(meta.deviceId)
 						forgottenMonitorEpochs.set(meta.deviceId, activitySessionEpoch)
 					},
-					stopRunning: () => { closeEmulatorWindow(); engine.disconnectEmulator(); stopEmulator() },
+					stopRunning: stopEmulatorForGood,
 					erase: (name) => {
 						deleteFlash(name)
-						deleteMnemonic(name)
 						deleteEmulatorWalletMeta(name)
 						if (selectedEmulatorWallet() === name) clearSelectedEmulatorWallet()
 						if (meta?.deviceId) deleteDeviceSnapshot(meta.deviceId)
@@ -12255,8 +12166,8 @@ const rpc = BrowserView.defineRPC<VaultRPCSchema>({
 				const selectedBuild = selectedEmulatorBuild()
 				let selectedWallet: string | null = null
 				try { selectedWallet = selectedEmulatorWallet() } catch { /* an invalid saved selection marks nothing */ }
-				const status = getEmulatorStatus()
-				const activeFlash = status.state === 'running' ? getActiveFlashName() : null
+				const { currentWallet } = await import('./emulator-session')
+				const activeFlash = currentWallet({ getEmulatorStatus, getActiveFlashName })
 				const metaByName = new Map(getAllEmulatorWalletMeta().map(m => [m.name, m]))
 				// Saved wallets remain selectable independently of the firmware.
 				const saved = listFlashImages().sort()
@@ -12280,102 +12191,9 @@ const rpc = BrowserView.defineRPC<VaultRPCSchema>({
 			},
 			emulatorImportWallet: async (params) => {
 				if (!emulatorEnabled) throw new Error('Emulator is disabled')
-				const { selectEmulatorWallet } = await import('./emulator-library')
-				// Wallet name validation lives in emulator-keychain.validateFlashName
-				// (called by every path builder) — call here too so we surface the
-				// error before doing any work.
-				const { validateFlashName } = await import('./emulator-keychain')
-				params = { ...params, name: validateFlashName(params.name) }
-
-				const { stopEmulator, initEmulator, getEmulatorStatus, flushRingBuffers, getActiveFlashName } = await import('./emulator')
-				const { saveMnemonic, deleteMnemonic } = await import('./emulator-keychain')
-				const { deleteFlash } = await import('./emulator')
-
-				// Remember previous state for rollback
-				const prevStatus = getEmulatorStatus()
-				const prevFlashName = prevStatus.state === 'running' ? getActiveFlashName() : null
-
-				// Stop current emulator if running
-				if (prevStatus.state === 'running') {
-					const { closeEmulatorWindow } = await import('./emulator-window')
-					closeEmulatorWindow()
-					engine.disconnectEmulator()
-					stopEmulator()
-				}
-
-				// Init with the new flash name + channel (creates flash file on disk)
-				const status = initEmulator(params.name)
-				if (status.state !== 'running') throw new Error(status.error || 'Emulator failed to start')
-
-				try {
-					// Open window + connect engine
-					const { openEmulatorWindow } = await import('./emulator-window')
-					openEmulatorWindow()
-					await engine.connectEmulator()
-
-					// Wipe if already initialized
-					if (engine.getCachedFeaturesSnapshot()?.initialized) {
-						await emuConfirmOp(() => engine.wallet!.wipe())
-						flushRingBuffers()
-						await engine.connectEmulator()
-					}
-
-					// Load the seed onto the emulator device
-					if (!engine.getCachedFeaturesSnapshot()?.initialized) {
-						await emuConfirmOp(() => (engine.wallet as any).loadDevice({
-							mnemonic: params.mnemonic, pin: false, passphrase: false, skipChecksum: false,
-						}))
-					}
-
-					// Set label if provided
-					const label = params.label || params.name
-					try {
-						await emuConfirmOp(() => engine.applySettings({ label, skipRefresh: true }))
-					} catch {}
-
-					flushRingBuffers()
-					await engine.connectEmulator()
-
-					// Verify the firmware holds the mnemonic via DebugLink (3s race
-					// — a stuck read is a verification failure, not silently OK).
-					const verifyResult = await raceVerifyMnemonic(params.mnemonic)
-					if (!verifyResult.ok) {
-						throw new Error(`Seed verification failed — ${verifyResult.reason}`)
-					}
-
-					// Only persist mnemonic AFTER seed is verified on device
-					saveMnemonic(params.name, params.mnemonic)
-					selectEmulatorWallet(params.name)
-					return getEmulatorStatus()
-				} catch (err) {
-					// Rollback: stop the failed emulator and clean up the orphaned
-					// flash + mnemonic + emulator_wallet metadata + device cache.
-					// connectEmulator persists metadata as part of its success path,
-					// so a failed verify can leave a metadata row + cached balances
-					// keyed to a wallet that no longer exists.
-					console.error('[Emulator] Import failed, rolling back:', (err as Error).message)
-					const failedDeviceId = engine.getCachedFeaturesSnapshot()?.deviceId
-					const { closeEmulatorWindow } = await import('./emulator-window')
-					const { deleteEmulatorWalletMeta, deleteDeviceSnapshot } = await import('./db')
-					closeEmulatorWindow()
-					engine.disconnectEmulator()
-					stopEmulator()
-					try { deleteFlash(params.name) } catch {}
-					try { deleteMnemonic(params.name) } catch {}
-					try { deleteEmulatorWalletMeta(params.name) } catch {}
-					if (failedDeviceId) { try { deleteDeviceSnapshot(failedDeviceId) } catch {} }
-
-					// Restore previous emulator if one was running
-					if (prevFlashName) {
-						const restored = initEmulator(prevFlashName)
-						if (restored.state === 'running') {
-							const { openEmulatorWindow } = await import('./emulator-window')
-							openEmulatorWindow()
-							await engine.connectEmulator()
-						}
-					}
-					throw err
-				}
+				const { getEmulatorStatus } = await import('./emulator')
+				await putSeedOnEmulator({ mnemonic: params.mnemonic, label: params.label || params.name, replaces: params.name })
+				return getEmulatorStatus()
 			},
 			emulatorSwitchWallet: async (params) => {
 				if (!emulatorEnabled) throw new Error('Emulator is disabled')
@@ -12414,99 +12232,17 @@ const rpc = BrowserView.defineRPC<VaultRPCSchema>({
 			},
 			emulatorCreateWallet: async (params) => {
 				if (!emulatorEnabled) throw new Error('Emulator is disabled')
-				if (!engine.wallet) throw new Error('No device connected')
-
 				const bip39 = require('bip39')
 				const wc = params?.wordCount || 12
 				const strength = wc === 24 ? 256 : wc === 18 ? 192 : 128
 				const mnemonic = bip39.generateMnemonic(strength)
 				console.log(`[Emulator] Generated ${wc}-word mnemonic`)
-
-				// Save mnemonic FIRST — connectEmulator's auto-reload uses it
-				const { saveMnemonic, deleteMnemonic } = await import('./emulator-keychain')
-				const { getActiveFlashName, deleteFlash, stopEmulator } = await import('./emulator')
-				const flashName = getActiveFlashName()
-				saveMnemonic(flashName, mnemonic)
-
-				try {
-					// Wipe first if already initialized — firmware rejects loadDevice otherwise
-					if (engine.getCachedFeaturesSnapshot()?.initialized) {
-						console.log('[Emulator] Already initialized — wiping before create')
-						await emuConfirmOp(() => engine.wallet!.wipe())
-						const { flushRingBuffers } = await import('./emulator')
-						flushRingBuffers()
-						await engine.connectEmulator()
-					}
-
-					// If auto-reload already initialized with the new seed, skip manual load
-					if (!engine.getCachedFeaturesSnapshot()?.initialized) {
-						await emuConfirmOp(() => (engine.wallet as any).loadDevice({
-							mnemonic, pin: false, passphrase: false, skipChecksum: false,
-						}))
-						console.log('[Emulator] loadDevice complete')
-					} else {
-						console.log('[Emulator] Device initialized by auto-reload — skipping manual loadDevice')
-					}
-
-					// Auto-set label with EMU prefix
-					try {
-						await emuConfirmOp(() => engine.applySettings({ label: 'EMU KeepKey', skipRefresh: true }))
-						console.log('[Emulator] Label set')
-					} catch (e: any) {
-						console.warn('[Emulator] Label set failed (non-critical):', e?.message)
-					}
-
-					// Drain stale data + reconnect for clean transport
-					const { flushRingBuffers } = await import('./emulator')
-					flushRingBuffers()
-					await engine.connectEmulator()
-
-					// Verify the firmware actually holds the mnemonic we generated.
-					// MUST be fatal — a successful return tells the wizard to show
-					// the user a seed they should write down. If the firmware doesn't
-					// hold this seed, the user backs up a recovery phrase that won't
-					// recover the wallet. raceVerifyMnemonic caps at 3s so a stuck
-					// DebugLink read doesn't hang the RPC — timeout = failure.
-					const verifyResult = await raceVerifyMnemonic(mnemonic)
-					if (!verifyResult.ok) {
-						throw new Error(`Seed verification failed — ${verifyResult.reason}`)
-					}
-					console.log('[Emulator] SEED VERIFY OK — firmware mnemonic matches generated seed')
-
-					// Show seed words on emulator device window (NOT the main UI).
-					// displaySeedWords throws if the window can't be brought up OR
-					// if the user closes the window without acking — so we never
-					// tell the wizard "seedDisplayed: true" when the user didn't
-					// actually see (and ack) the words.
-					const { displaySeedWords } = await import('./emulator-window')
-					await displaySeedWords(mnemonic)
-
-					return { seedDisplayed: true as const }
-				} catch (err) {
-					// Rollback: a saved mnemonic + initialized firmware would let
-					// connectEmulator's auto-reload silently resurrect the wallet
-					// next session — meaning the user could end up using a wallet
-					// that the wizard told them failed to create and which they
-					// were never given the chance to back up. Also drop the
-					// emulator_wallet metadata + cached device data that
-					// connectEmulator persisted en route to the failed verify.
-					console.error('[Emulator] create-wallet failed, rolling back:', (err as Error).message)
-					const failedDeviceId = engine.getCachedFeaturesSnapshot()?.deviceId
-					try {
-						const { closeEmulatorWindow } = await import('./emulator-window')
-						closeEmulatorWindow()
-					} catch {}
-					try { engine.disconnectEmulator() } catch {}
-					try { stopEmulator() } catch {}
-					try { deleteMnemonic(flashName) } catch {}
-					try { deleteFlash(flashName) } catch {}
-					try {
-						const { deleteEmulatorWalletMeta, deleteDeviceSnapshot } = await import('./db')
-						deleteEmulatorWalletMeta(flashName)
-						if (failedDeviceId) deleteDeviceSnapshot(failedDeviceId)
-					} catch {}
-					throw err
-				}
+				// The words are shown on the emulator's window, not in the main UI, and only once the
+				// firmware holds them. displaySeedWords throws if they could not be shown or were not
+				// acknowledged: nobody keeps a wallet they had no chance to back up.
+				const { displaySeedWords } = await import('./emulator-window')
+				await putSeedOnEmulator({ mnemonic, label: 'EMU KeepKey', replaces: params?.replaces }, () => displaySeedWords(mnemonic))
+				return { seedDisplayed: true as const }
 			},
 
 			// ── WalletConnect (native v2) ────────────────────────────
@@ -12713,6 +12449,8 @@ udevadm trigger --subsystem-match=usb --attr-match=idVendor=2b24 || udevadm trig
 					openUpdatePage()
 					return
 				}
+				const { saveEmulatorState } = await import('./emulator')
+				await saveEmulatorState().catch(() => {}) // the restart leaves no time for a last save
 				await Updater.applyUpdate()
 			},
 			getUpdateInfo: async () => {
@@ -13110,6 +12848,12 @@ engine.on('state-change', (state) => {
 	emulatorPinPromptShown = false
 	import('./emulator-window').then(({ clearPinPrompt }) => clearPinPrompt()).catch(() => { /* window closed */ })
 })
+// The emulator crashed. It runs in its own process, so Desktop lets go of it, says why, and goes on.
+onEmulatorLost(() => {
+	engine.disconnectEmulator()
+	import('./emulator-window').then(({ closeEmulatorWindow }) => closeEmulatorWindow()).catch(() => { /* it was never open */ })
+	try { rpc.send['emulator-status'](getEmulatorStatus()) } catch { /* webview not ready yet */ }
+})
 engine.on('pin-error', (err) => {
 	try { rpc.send['pin-error'](err) } catch { /* webview not ready yet */ }
 })
@@ -13386,7 +13130,7 @@ if (autostartEmulatorFlash) {
 	const { resolveEmulatorWalletName, selectEmulatorWallet } = await import('./emulator-library')
 	const flashName = resolveEmulatorWalletName({ explicit: autostartEmulatorFlash })
 	const { initEmulator } = await import('./emulator')
-	const status = initEmulator(flashName)
+	const status = await initEmulator(flashName)
 	if (status.state !== 'running') throw new Error(status.error || 'Emulator failed to start')
 	const { openEmulatorWindow } = await import('./emulator-window')
 	openEmulatorWindow()
@@ -13616,23 +13360,19 @@ function cleanupAndQuit() {
 	try { providerKeySession.clear() } catch { /* nothing to zero */ }
 	try { passwordClipboard.clear() } catch { /* clipboard already gone */ }
 
-	// Force-exit safety net — if cleanup blocks (e.g. FFI busy-wait), exit anyway.
-	// stopEmulator() below disarms the emulator-owned watchdog.
+	// Force-exit safety net — if cleanup blocks, exit anyway.
 	setTimeout(() => {
 		console.error('[cleanup] Force-exiting after 5s timeout')
 		process.exit(1)
 	}, 5000).unref?.()
 
-	// Close emulator window + persist flash before exit
+	// Close emulator window + persist flash before exit. Also ends a start under way, which then starts nothing else.
+	let emulatorStopped: Promise<unknown> | undefined
 	try {
-		const { closeEmulatorWindow } = require('./emulator-window')
-		closeEmulatorWindow()
-	} catch {}
-	try {
-		const { stopEmulator, getEmulatorStatus } = require('./emulator')
-		if (getEmulatorStatus().state === 'running') {
-			stopEmulator()
-		}
+		emulatorStopped = require('./emulator-session').stopEmulatorWallet({
+			closeWindow() { try { require('./emulator-window').closeEmulatorWindow() } catch {} },
+			disconnectEmulator() {}, stopEmulator: require('./emulator').stopEmulator,
+		})
 	} catch {}
 	try { killSwarm() } catch {}
 	// Disconnect WalletConnect sessions so dApps aren't left in stale state.
@@ -13649,8 +13389,8 @@ function cleanupAndQuit() {
 	void (async () => {
 		let timer: ReturnType<typeof setTimeout> | undefined
 		try {
-			await Promise.race([moneroWallet?.flushBalanceCache() ?? Promise.resolve(),
-				new Promise<void>(resolve => { timer = setTimeout(resolve, 1500) })])
+			await Promise.allSettled([emulatorStopped, Promise.race([moneroWallet?.flushBalanceCache() ?? Promise.resolve(),
+				new Promise<void>(resolve => { timer = setTimeout(resolve, 1500) })])])
 		} catch { /* Secure-storage failure must not prevent quitting. */ }
 		finally { clearTimeout(timer); engine.stop(); Utils.quit() }
 	})()
@@ -13668,11 +13408,6 @@ if (typeof process !== 'undefined') {
 	process.on('SIGTERM', cleanupAndQuit)
 	process.on('SIGINT', cleanupAndQuit)
 }
-
-// Emulator FFI liveness watchdog has moved to ./emulator-watchdog.ts and is
-// now armed/disarmed by emulator.ts on init/stop. It no longer runs for
-// physical-device flows — a slow button press on an old bootloader is a
-// recoverable operation error, not a reason to SIGKILL the whole app.
 
 // ── Start Zcash sidecar only if feature flag is ON ──────────────────
 if (zcashPrivacyEnabled) {

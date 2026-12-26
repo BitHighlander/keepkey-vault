@@ -48,6 +48,7 @@ import { AppStore } from "./components/AppStore"
 import { AddressBookView } from "./components/AddressBookView"
 import { DeviceSettingsDrawer } from "./components/DeviceSettingsDrawer"
 import { EmulatorSwarm } from "./components/EmulatorSwarm"
+import { EmulatorNotice } from "./components/EmulatorNotice"
 import { UpdateBanner } from "./components/UpdateBanner"
 import { IncomingTxToast, type IncomingTx } from "./components/IncomingTxToast"
 import { useDeviceState } from "./hooks/useDeviceState"
@@ -67,7 +68,7 @@ type SigningPhase = "approve" | "sending-payload" | "device-confirm"
 
 const SIGNING_PAYLOAD_MIN_MS = 15000
 
-function Desktop({ swarmOpen, onOpenSwarm }: { swarmOpen: boolean; onOpenSwarm: () => void }) {
+function Desktop({ swarmOpen, onOpenSwarm, onEmulatorMessage }: { swarmOpen: boolean; onOpenSwarm: () => void; onEmulatorMessage: (message: string | null) => void }) {
   const uiText = useUiTranslation()
   const multisigEnabled = useBtcMultisigEnabled()
 
@@ -181,7 +182,7 @@ function Desktop({ swarmOpen, onOpenSwarm }: { swarmOpen: boolean; onOpenSwarm: 
 				setEmulatorEnabled(settings.emulatorEnabled)
 			}
 			try { await rpcRequest('emulatorPair', undefined, 10000) } catch { /* already paired */ }
-			await rpcRequest('emulatorSwitchWallet', { name, buildId }, 30000)
+			await rpcRequest('emulatorSwitchWallet', { name, buildId }, 0) // or the wizard could stay open over a wallet that did start
 			setEmulatorChoices(null)
 			oobEnteredRef.current = false
 			setSetupInProgress(false)
@@ -1167,6 +1168,7 @@ function Desktop({ swarmOpen, onOpenSwarm }: { swarmOpen: boolean; onOpenSwarm: 
 					updatePhase={update.phase}
 					updateVersion={update.info?.version}
 					onOpenSwarm={onOpenSwarm}
+					onEmulatorMessage={onEmulatorMessage}
 				/>
 				<CommandPalette
 					open={paletteOpen}
@@ -1347,6 +1349,7 @@ function Desktop({ swarmOpen, onOpenSwarm }: { swarmOpen: boolean; onOpenSwarm: 
 				onOpenMobilePairing={() => setMobilePairingOpen(true)}
 				onChooseNetworks={() => { setSettingsOpen(false); setNetworkPickerOpen(true) }}
 				onOpenSwarm={onOpenSwarm}
+				onEmulatorMessage={onEmulatorMessage}
 				onRestApiChanged={setRestApiEnabled}
 				onNodeConnected={() => {
 					setSettingsOpen(false)
@@ -1555,12 +1558,14 @@ function Desktop({ swarmOpen, onOpenSwarm }: { swarmOpen: boolean; onOpenSwarm: 
 	)
 }
 
-/** The emulator swarm needs no KeepKey: its grid is drawn outside every phase above, so none of them can close it. */
+/** The emulator swarm needs no KeepKey: its grid is drawn outside every phase above, so none of them can close it. Nor the emulator's notice. */
 function App() {
 	const [swarmOpen, setSwarmOpen] = useState(false)
+	const [emulatorMessage, setEmulatorMessage] = useState<string | null>(null)
 	return <>
-		<Desktop swarmOpen={swarmOpen} onOpenSwarm={() => setSwarmOpen(true)} />
+		<Desktop swarmOpen={swarmOpen} onOpenSwarm={() => setSwarmOpen(true)} onEmulatorMessage={setEmulatorMessage} />
 		{swarmOpen && <EmulatorSwarm onClose={() => setSwarmOpen(false)} />}
+		<EmulatorNotice message={emulatorMessage} onMessage={setEmulatorMessage} />
 	</>
 }
 

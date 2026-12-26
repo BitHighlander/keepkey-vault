@@ -11,7 +11,7 @@ import { BITCOIN_QR_SCAN_EVENT } from "./BitcoinQrImport"
  * users somewhere to land. Watch-only state is called out clearly so users
  * can tell at a glance which wallets have signing live and which are cached.
  */
-import { useState, useEffect, useCallback } from "react"
+import { useState, useEffect, useCallback, useRef } from "react"
 import { Box, Flex, Text, Image } from "@chakra-ui/react"
 import kkIcon from "../assets/icon.png"
 import { rpcRequest, onRpcMessage } from "../lib/rpc"
@@ -49,6 +49,7 @@ export function DeviceGrid({ onViewPortfolio, onOpenVault, emulatorEnabled = fal
 	const [devices, setDevices] = useState<RegisteredDevice[]>([])
 	const [emuWallets, setEmuWallets] = useState<EmulatorWalletInfo[]>([])
 	const [emuStatus, setEmuStatus] = useState<EmulatorStatus | null>(null)
+	const emuPushes = useRef(0) // a status that was sent is newer than an answer still under way
 	const [loading, setLoading] = useState<string | null>(null)
 	const [confirmForget, setConfirmForget] = useState<string | null>(null)
 	const [pickingSeed, setPickingSeed] = useState(false)
@@ -62,6 +63,7 @@ export function DeviceGrid({ onViewPortfolio, onOpenVault, emulatorEnabled = fal
 	const [loaded, setLoaded] = useState(false)
 
 	const refresh = useCallback(async () => {
+		const pushes = emuPushes.current
 		try {
 			const [devs, status, wallets] = await Promise.all([
 				// Busy at startup (heavy first load) is not an error: wait longer before saying so.
@@ -74,7 +76,7 @@ export function DeviceGrid({ onViewPortfolio, onOpenVault, emulatorEnabled = fal
 					: Promise.resolve([] as EmulatorWalletInfo[]),
 			])
 			setDevices(devs)
-			if (status) setEmuStatus(status)
+			if (status && pushes === emuPushes.current) setEmuStatus(status)
 			setEmuWallets(wallets)
 			setError(null)
 		} catch (e: any) {
@@ -86,6 +88,7 @@ export function DeviceGrid({ onViewPortfolio, onOpenVault, emulatorEnabled = fal
 		refresh()
 		if (!emulatorEnabled) return
 		const unsub = onRpcMessage("emulator-status", (s) => {
+			emuPushes.current++
 			setEmuStatus(s as EmulatorStatus)
 			rpcRequest<EmulatorWalletInfo[]>("emulatorListWallets", undefined, 5000)
 				.then(setEmuWallets).catch(() => {})
@@ -122,7 +125,7 @@ export function DeviceGrid({ onViewPortfolio, onOpenVault, emulatorEnabled = fal
 			// Never dead-click: the backend throws on failure, but even if a path
 			// resolves with a non-running status (or nothing), surface it rather
 			// than silently reverting to the Start card.
-			const status = await rpcRequest<EmulatorStatus>("emulatorSwitchWallet", { name, buildId }, 30000)
+			const status = await rpcRequest<EmulatorStatus>("emulatorSwitchWallet", { name, buildId }, 0)
 			if (!status || status.state !== "running") {
 				throw new Error(status?.error || "Emulator did not start (no error reported)")
 			}

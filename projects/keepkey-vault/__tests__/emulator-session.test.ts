@@ -17,14 +17,14 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { selectEmulatorBuild, selectEmulatorWallet, selectedEmulatorBuild, selectedEmulatorWallet, type SelectedEmulatorLibrary } from '../src/bun/emulator-library'
-import { activateEmulatorBuild, deleteEmulatorWallet, runningEmulatorIdentity, startEmulatorWallet, type EmulatorSessionDeps } from '../src/bun/emulator-session'
+import { activateEmulatorBuild, deleteEmulatorWallet, runningEmulatorIdentity, startEmulatorWallet, stopEmulatorWallet, type EmulatorSessionDeps } from '../src/bun/emulator-session'
 
 const SIGNING = 'a'.repeat(64)
 const PIN_BUILD = 'b'.repeat(64)
 const homes: string[] = []
 afterEach(() => { for (const home of homes.splice(0)) rmSync(home, { recursive: true, force: true }) })
 
-function rig(options: { running?: string | null; problemFor?: (id: string | null) => string | null; initError?: string; initErrorFor?: string } = {}) {
+function rig(options: { running?: string | null; problemFor?: (id: string | null) => string | null; initError?: string; initErrorFor?: string; rewritten?: boolean } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'kk-emu-session-'))
   homes.push(home)
   const dir = join(home, '.keepkey', 'emulator')
@@ -49,6 +49,8 @@ function rig(options: { running?: string | null; problemFor?: (id: string | null
       running = name
       return { state: 'running' } as any
     },
+    walletRewritten: () => options.rewritten === true,
+    replaceWallet: name => { calls.push(`copy ${name}`); return async counts => { calls.push(counts ? 'the copy counts' : 'back to the wallet as it was') } },
     openWindow: () => calls.push('open window'),
     closeWindow: () => calls.push('close window'),
     connectEmulator: async () => { calls.push('connect') },
@@ -71,7 +73,8 @@ describe('a start runs the firmware and wallet the start screen showed', () => {
     selectEmulatorBuild(PIN_BUILD, r.home)
     selectEmulatorWallet('pin-wallet', r.home)
     await startEmulatorWallet(r.deps, { name: 'signing-wallet', buildId: SIGNING })
-    expect(r.calls).toEqual([`check ${SIGNING}`, 'close window', 'disconnect', 'stop pin-wallet', `init signing-wallet on ${SIGNING}`, 'open window', 'connect'])
+    expect(r.calls).toEqual([`check ${SIGNING}`, 'close window', 'disconnect', 'stop pin-wallet', 'copy signing-wallet',
+      `init signing-wallet on ${SIGNING}`, 'open window', 'connect', 'the copy counts'])
     expect(selectedEmulatorBuild(r.home)).toBe(SIGNING)
     expect(selectedEmulatorWallet(r.home)).toBe('signing-wallet')
   })
@@ -88,6 +91,7 @@ describe('a start runs the firmware and wallet the start screen showed', () => {
     selectEmulatorBuild(PIN_BUILD, r.home)
     await startEmulatorWallet(r.deps, { name: 'pin-wallet' })
     expect(r.calls).toContain(`init pin-wallet on ${PIN_BUILD}`)
+    expect(r.calls).not.toContain('copy pin-wallet') // no other firmware touches it
     await startEmulatorWallet(r.deps, { name: 'pin-wallet', buildId: null })
     expect(r.calls).toContain('init pin-wallet on bundled')
     expect(selectedEmulatorBuild(r.home)).toBeNull()
@@ -110,7 +114,7 @@ describe('a start runs the firmware and wallet the start screen showed', () => {
     expect(selectedEmulatorBuild(r.home)).toBe(PIN_BUILD)
     expect(selectedEmulatorWallet(r.home)).toBe('pin-wallet')
     expect(r.running()).toBe('pin-wallet')
-    expect(r.calls.slice(-3)).toEqual([`init pin-wallet on ${PIN_BUILD}`, 'open window', 'connect'])
+    expect(r.calls.slice(-5)).toEqual(['stop null', 'back to the wallet as it was', `init pin-wallet on ${PIN_BUILD}`, 'open window', 'connect'])
   })
 
   test('nothing was running: a failed start leaves nothing running and the selections as they were', async () => {
@@ -119,6 +123,25 @@ describe('a start runs the firmware and wallet the start screen showed', () => {
     await expect(startEmulatorWallet(r.deps, { name: 'signing-wallet', buildId: SIGNING })).rejects.toThrow('kkemu_init returned 3')
     expect(selectedEmulatorBuild(r.home)).toBe(PIN_BUILD)
     expect(r.running()).toBeNull()
+  })
+
+  test('a build is chosen for good only once it runs the wallet: whatever ends Desktop before, the old one is still chosen', async () => {
+    const r = rig({ running: 'pin-wallet' })
+    selectEmulatorBuild(PIN_BUILD, r.home)
+    const saved = () => readFileSync(join(r.home, '.keepkey', 'emulator', 'builds', 'selected'), 'utf8').trim()
+    const seen: Array<string | null> = []
+    const connectEmulator = async () => { seen.push(saved(), selectedEmulatorBuild(r.home)) }
+    await startEmulatorWallet({ ...r.deps, connectEmulator }, { name: 'pin-wallet', buildId: SIGNING })
+    expect([...seen, saved()]).toEqual([PIN_BUILD, SIGNING, SIGNING])
+    const closeWindow = () => { throw new Error('no window') }
+    await expect(startEmulatorWallet({ ...r.deps, closeWindow }, { name: 'pin-wallet', buildId: PIN_BUILD })).rejects.toThrow('no window')
+    expect([saved(), selectedEmulatorBuild(r.home)]).toEqual([SIGNING, SIGNING])
+  })
+
+  test('firmware that rewrote the wallet as it opened it, though it was not changed, works on a copy from then on', async () => {
+    const r = rig({ rewritten: true })
+    await startEmulatorWallet(r.deps, { name: 'pin-wallet' })
+    expect(r.calls).toEqual(['check bundled', 'init pin-wallet on bundled', 'copy pin-wallet', 'open window', 'connect', 'the copy counts'])
   })
 
   test('a build that is not installed changes nothing', async () => {
@@ -156,6 +179,73 @@ describe('the running EMU badge names what was loaded', () => {
       .toEqual({ wallet: { name: 'build-92079869551ab26c', label: 'XMR test' }, build: { id: SIGNING, version: '7.17.0', label: 'Monero signing (research)', research: true } })
     expect(runningEmulatorIdentity({ flashName: 'default', loaded: { id: null, path: '/b', problem: null }, firmwareVersion: '7.17.0' }))
       .toEqual({ wallet: { name: 'default' }, build: { id: null, version: '7.17.0' } })
+  })
+})
+
+test('one that crashes while it connects says so, not which read that cut off', async () => {
+  const r = rig()
+  const { getEmulatorStatus } = r.deps
+  r.deps.connectEmulator = async () => {
+    r.deps.getEmulatorStatus = () => ({ ...getEmulatorStatus(), state: 'error', error: 'The emulator stopped working.' })
+    throw new Error('Read aborted: emulator stopped')
+  }
+  await expect(startEmulatorWallet(r.deps, { name: 'pin-wallet' })).rejects.toThrow('The emulator stopped working.')
+})
+
+describe('starts asked for at once', () => {
+  test('a second start waits for the first, then switches away from it', async () => {
+    const r = rig({ running: null })
+    const slow = r.deps.initEmulator
+    r.deps.initEmulator = async (name: string) => { await Bun.sleep(20); return slow(name) }
+    await Promise.all([startEmulatorWallet(r.deps, { name: 'pin-wallet' }), startEmulatorWallet(r.deps, { name: 'signing-wallet' })])
+    expect(r.calls.filter(call => !call.startsWith('check'))).toEqual(['init pin-wallet on bundled', 'open window', 'connect',
+      'close window', 'disconnect', 'stop pin-wallet', 'init signing-wallet on bundled', 'open window', 'connect'])
+    expect(r.running()).toBe('signing-wallet')
+    expect(selectedEmulatorWallet(r.home)).toBe('signing-wallet')
+  })
+  test('a failed start does not hold up the next one', async () => {
+    const r = rig({ initError: 'broken', initErrorFor: 'pin-wallet' })
+    const first = startEmulatorWallet(r.deps, { name: 'pin-wallet' })
+    const second = startEmulatorWallet(r.deps, { name: 'signing-wallet' })
+    await expect(first).rejects.toThrow('broken')
+    await second
+    expect(r.running()).toBe('signing-wallet')
+  })
+  test('a wallet that is still starting is stopped first, and comes back if this start fails', async () => {
+    const r = rig({ running: 'pin-wallet', initError: 'broken', initErrorFor: 'signing-wallet' })
+    const { getEmulatorStatus } = r.deps
+    let starting = true
+    r.deps.getEmulatorStatus = () => ({ ...getEmulatorStatus(), ...(starting && { state: 'starting' as const }) })
+    const { stopEmulator } = r.deps
+    r.deps.stopEmulator = () => { starting = false; return stopEmulator() }
+    await expect(startEmulatorWallet(r.deps, { name: 'signing-wallet' })).rejects.toThrow('broken')
+    expect(r.calls).toContain('stop pin-wallet')
+    expect(r.running()).toBe('pin-wallet')
+  })
+  test('a stop asked for meanwhile ends them all, and nothing is put in their place', async () => {
+    for (const during of ['initEmulator', 'connectEmulator'] as const) {
+      const r = rig({ running: 'pin-wallet' })
+      selectEmulatorWallet('pin-wallet', r.home)
+      const work = r.deps[during] as any
+      let stopped: Promise<void> | undefined
+      r.deps[during] = async (...args: any[]) => {
+        const answer = await work(...args)
+        stopped = stopEmulatorWallet(r.deps)
+        if (during === 'connectEmulator') throw new Error('transport disconnected')
+        return answer
+      }
+      const first = startEmulatorWallet(r.deps, { name: 'signing-wallet' })
+      const second = startEmulatorWallet(r.deps, { name: 'pin-wallet' })
+      await expect(first).rejects.toThrow()
+      await expect(second).rejects.toThrow('was stopped')
+      await stopped
+      expect(r.running()).toBeNull()
+      expect(r.calls.filter(call => call.startsWith('init'))).toEqual(['init signing-wallet on bundled'])
+      expect(selectedEmulatorWallet(r.home)).toBe('pin-wallet')
+      r.deps[during] = work
+      await startEmulatorWallet(r.deps, { name: 'signing-wallet' }) // the next start is a new wish
+      expect(r.running()).toBe('signing-wallet')
+    }
   })
 })
 

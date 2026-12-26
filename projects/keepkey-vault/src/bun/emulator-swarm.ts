@@ -14,13 +14,12 @@
 import * as core from '@keepkey/hdwallet-core'
 import { create, Transport, type KeepKeyHDWallet, type TransportDelegate } from '@keepkey/hdwallet-keepkey'
 import { DebugLinkState, MessageType } from '@keepkey/device-protocol/lib/messages_pb'
-import { existsSync, realpathSync } from 'node:fs'
-import { homedir, setPriority } from 'node:os'
-import { dirname } from 'node:path'
+import { realpathSync } from 'node:fs'
+import { setPriority } from 'node:os'
 import * as bip39 from 'bip39'
 import { MAX_SWARM, SWARM_TEST_SEEDS, type SwarmInstance, type SwarmPage, type SwarmPrompt, type SwarmReply, type SwarmSeed } from '../shared/emulator-swarm'
+import { bytes, complaint, FLASH_SIZE, spawnEmulator } from './emulator-process'
 
-const FLASH_SIZE = 1024 * 1024
 const START_MS = 20_000
 const SAVE_MS = 10_000
 const LOOK_MS = 5_000
@@ -41,7 +40,6 @@ const STILL_MS = 1500
 /** The reports of the largest answer, 64 KiB. */
 const MOST_REPORTS = 1041
 const ID = /^[a-z0-9][a-z0-9-]{0,31}$/
-const CONFINE = '/usr/bin/sandbox-exec'
 const PROMPTS: Record<number, SwarmPrompt['kind']> = {
   [MessageType.MESSAGETYPE_BUTTONREQUEST]: 'button',
   [MessageType.MESSAGETYPE_PINMATRIXREQUEST]: 'pin',
@@ -154,7 +152,7 @@ interface Running extends Omit<SwarmInstance, 'screen' | 'prompt'> {
   /** `shown` once its page has been read; only then can it be seen or answered. */
   prompt?: SwarmPrompt & { shown?: true }
   pages: SwarmPage[]
-  child?: ReturnType<typeof Bun.spawn>
+  child?: ReturnType<typeof spawnEmulator>['child']
   pipe: Pipe
   reports: [Reports, Reports]
   /** The last whole message, in the emulator's own bytes. */
@@ -455,18 +453,16 @@ export class EmulatorSwarm {
   }
 
   private spawn(it: Running, library: SwarmLibrary) {
-    const command = [process.execPath, '--no-install', '--no-env-file', this.deps.childFile]
-    it.confined = existsSync(CONFINE)
-    if (!it.confined && process.platform === 'darwin') throw new SwarmError(502, `This Mac has no ${CONFINE}, which keeps an emulator away from your files. Nothing was started.`)
-    it.child = Bun.spawn(it.confined ? [CONFINE, '-p', confinement(command[0], this.deps.childFile, library.path), ...command] : command, {
-      cwd: '/', env: { PATH: '/usr/bin:/bin' }, stdio: ['ignore', 'ignore', 'ignore'], serialization: 'advanced',
-      ipc: message => { try { this.hear(it, message) } catch (error) { this.fail(it, (error as Error).message) } },
-      onExit: (_child, code, signal) => {
-        if (it.state !== 'stopping') this.fail(it, `It closed (${signal ?? code}).`)
+    const { child, confined } = spawnEmulator(this.deps.childFile, library.path, {
+      message: message => { try { this.hear(it, message) } catch (error) { this.fail(it, (error as Error).message) } },
+      exit: how => {
+        if (it.state !== 'stopping') this.fail(it, `It closed (${how}).`)
         it.image?.reject(new Error('it closed first'))
       },
     })
-    try { setPriority(it.child.pid, 10) } catch { /* it has ended already */ } // the window comes first
+    it.child = child
+    it.confined = confined
+    try { setPriority(child.pid, 10) } catch { /* it has ended already */ } // the window comes first
   }
 
   /** The child runs firmware someone picked, so nothing it says is taken on trust. */
@@ -492,7 +488,7 @@ export class EmulatorSwarm {
     // After a stop only the last image counts; a save that was under way is older.
     else if (message.t === 'flash') { if (it.state !== 'stopping' || message.last) { it.image?.resolve(message.data && bytes(message.data, FLASH_SIZE)); it.image = undefined } }
     else if (message.t === 'up') it.up.resolve()
-    else if (message.t === 'error') this.fail(it, String(message.message).slice(0, 1000)) // why a library does not load comes after its path, up to four times
+    else if (message.t === 'error') this.fail(it, complaint(message.message))
   }
 
   /** Ask for the image, and keep it if it changed. */
@@ -567,24 +563,9 @@ function view(it: Running): SwarmInstance {
     screen: screen ? Buffer.from(screen).toString('base64') : null }
 }
 
-function bytes(data: unknown, length: number): Uint8Array {
-  if (!(data instanceof Uint8Array) || data.length !== length) throw new Error('It sent something of the wrong size.')
-  return data
-}
-
 /** hdwallet throws an Error, or the device's own Failure message. */
 function refusal(error: any): { code?: number; message: string } {
   const said = error?.message
   if (said && typeof said === 'object') return { code: said.code, message: said.message ?? 'The device refused.' }
   return { message: String(said || error?.name || error) }
-}
-
-/** macOS: what one emulator may do. Under /Users and on other disks it may read its library, this app's
- *  Bun and its own program, and list the folder that program is in (Bun looks it up there). */
-export function confinement(bun: string, childFile: string, library: string): string {
-  const path = (value: string) => JSON.stringify(realpathSync(value))
-  return `(version 1)(allow default)
-(deny network*)(deny mach-lookup)(deny signal)(deny file-write*)(deny process-fork)(deny process-exec*)(allow process-exec (literal ${path(bun)}))
-(deny file-read* (subpath "/Users") (subpath "/Volumes") (subpath ${path(homedir())}))
-(allow file-read* (literal ${path(bun)}) (literal ${path(dirname(childFile))}) (literal ${path(childFile)}) (literal ${path(library)}))`
 }
