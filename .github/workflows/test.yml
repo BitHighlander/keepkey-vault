@@ -5,7 +5,7 @@ name: Test KeepKey Vault
 # packages, Windows) run only for a release, in build.yml (owner 2026-12-07).
 on:
   push:
-    branches: [develop]
+    branches: [develop, 'ci/**']
   pull_request:
     branches: [develop, master, 'release/*']
   workflow_dispatch:
